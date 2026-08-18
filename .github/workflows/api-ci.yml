@@ -1,0 +1,172 @@
+name: api-ci
+
+on:
+  pull_request:
+    paths:
+      - "apps/api/**"
+      - ".github/workflows/api-ci.yml"
+  push:
+    branches: [main]
+    paths:
+      - "apps/api/**"
+      - ".github/workflows/api-ci.yml"
+
+# A newer push to the same PR supersedes an in-flight run.
+concurrency:
+  group: api-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: apps/api
+
+env:
+  PYTHON_VERSION: "3.12"
+  # No AZURE_OPENAI_* variables are set anywhere in this workflow. The application
+  # defaults to AI_PROVIDER=mock, and CI must never need real model credentials.
+  AI_PROVIDER: mock
+  JWT_SECRET: ci-only-secret-not-used-outside-ci
+
+jobs:
+  lint:
+    name: lint & typecheck
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: apps/api/pyproject.toml
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: ruff (lint)
+        run: ruff check --output-format=github .
+
+      - name: ruff (format)
+        run: ruff format --check .
+
+      - name: mypy
+        run: mypy app
+
+  unit:
+    name: unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: apps/api/pyproject.toml
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      # Unit tests run unconditionally. Some touch the database (the append-only and
+      # supersede invariants are enforced by partial indexes, which only a real PostgreSQL
+      # can demonstrate), so a service container is provided here too.
+      - name: Run unit tests
+        env:
+          DATABASE_URL: postgresql+asyncpg://havbeat:havbeat@127.0.0.1:5432/havbeat
+          TEST_DATABASE_URL: postgresql+asyncpg://havbeat:havbeat@127.0.0.1:5432/havbeat_test
+        run: pytest tests/unit -v
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: havbeat
+          POSTGRES_PASSWORD: havbeat
+          POSTGRES_DB: havbeat_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U havbeat"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+  integration:
+    name: integration tests
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: havbeat
+          POSTGRES_PASSWORD: havbeat
+          POSTGRES_DB: havbeat
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U havbeat"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      DATABASE_URL: postgresql+asyncpg://havbeat:havbeat@127.0.0.1:5432/havbeat
+      # Set explicitly so conftest uses this database instead of starting a testcontainer.
+      TEST_DATABASE_URL: postgresql+asyncpg://havbeat:havbeat@127.0.0.1:5432/havbeat_test
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: apps/api/pyproject.toml
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Create the test database
+        env:
+          PGPASSWORD: havbeat
+        run: |
+          psql -h 127.0.0.1 -U havbeat -d havbeat \
+            -c "SELECT 'CREATE DATABASE havbeat_test' \
+                WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'havbeat_test')\gexec"
+
+      # Proves the migrations themselves apply cleanly to an empty database, independently
+      # of the schema the test fixtures build.
+      - name: Apply migrations
+        run: alembic upgrade head
+
+      - name: Verify migrations match the models
+        run: alembic check
+
+      - name: Run integration tests
+        run: pytest tests/integration -v
+
+  build-image:
+    name: build docker image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      # Build only, never push: this is a PR gate confirming the Dockerfile is valid.
+      - name: Build API image
+        uses: docker/build-push-action@v5
+        with:
+          context: apps/api
+          file: apps/api/Dockerfile
+          push: false
+          load: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

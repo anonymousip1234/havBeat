@@ -1,0 +1,46 @@
+{
+  "extends": ["next/core-web-vitals"],
+  "ignorePatterns": ["node_modules", ".next", "playwright-report", "test-results"],
+  "overrides": [
+    {
+      "files": ["src/components/features/**"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "@/lib/api/client",
+                "message": "Feature components receive data via props. Fetch in hooks/queries or a server component."
+              },
+              {
+                "name": "@/lib/api/browser",
+                "message": "Feature components receive data via props. Fetch in hooks/queries."
+              },
+              {
+                "name": "@/lib/api/goals",
+                "message": "Feature components receive data via props. Fetch in hooks/queries or a server component."
+              },
+              {
+                "name": "@/lib/api/metrics",
+                "message": "Feature components receive data via props. Fetch in hooks/queries or a server component."
+              },
+              {
+                "name": "@/lib/api/assistant",
+                "message": "Feature components receive data via props. Fetch in hooks/queries or a server component."
+              },
+              {
+                "name": "@/lib/api/auth",
+                "message": "Feature components receive data via props. Fetch in hooks/queries or a server component."
+              },
+              {
+                "name": "@/lib/api/errors",
+                "message": "Classify errors in hooks/queries and pass a plain message down as a prop."
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

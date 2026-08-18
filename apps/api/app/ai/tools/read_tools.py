@@ -1,0 +1,540 @@
+"""Read-only tools.
+
+Every handler calls the same ``app/services/*`` function a REST handler would call, with
+``user_id`` taken from :class:`~app.ai.tools.registry.ToolExecutionContext`. Two consequences
+worth stating explicitly:
+
+* There is **one** validated code path per operation. A rule enforced for a human is
+  automatically enforced for the model.
+* Ownership scoping is inherited rather than reimplemented. These tools contain no
+  ownership logic of their own, so there is no second implementation to get wrong.
+
+Outputs omit database ids wherever the model has no need for them, which keeps the
+cross-user UUID leak guard's allow-list as small as possible.
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import date, timedelta
+from decimal import Decimal
+from typing import Annotated, Any
+
+from pydantic import Field
+
+from app.ai.tools.registry import (
+    ToolDefinition,
+    ToolExecutionContext,
+    ToolInput,
+    ToolOutput,
+    clamp_days,
+    registry,
+    window_for,
+)
+from app.core.pagination import PageParams
+from app.models.enums import GoalStatus
+from app.services.action_log_service import ActionLogService
+from app.services.action_service import ActionService
+from app.services.goal_service import GoalService
+from app.services.insight_service import InsightService
+from app.services.metrics_service import MetricsService
+from app.services.reflection_service import ReflectionService
+from app.services.scoring_service import current_local_date, resolve_timezone, week_start_for
+
+DaysWindow = Annotated[int, Field(default=30, ge=1, le=180)]
+
+
+def _today(context: ToolExecutionContext) -> date:
+    """The user's current local date — the anchor for every relative window."""
+    return current_local_date(resolve_timezone(context.timezone_name))
+
+
+# --------------------------------------------------------------------------- #
+# get_user_goals
+# --------------------------------------------------------------------------- #
+
+
+class GetUserGoalsInput(ToolInput):
+    status: GoalStatus | None = Field(
+        default=None, description="Optional filter: active, paused, achieved, archived."
+    )
+
+
+class GoalBrief(ToolOutput):
+    #: Exposed because follow-up tools (and `create_action`) legitimately need to refer to
+    #: a specific goal. It is the user's own id, so the leak guard will allow it.
+    goal_id: str
+    title: str
+    status: str
+    start_date: date
+    target_date: date | None
+    action_count: int
+
+
+class GetUserGoalsOutput(ToolOutput):
+    goals: list[GoalBrief]
+
+
+async def get_user_goals(
+    context: ToolExecutionContext, payload: GetUserGoalsInput
+) -> GetUserGoalsOutput:
+    """List the caller's goals."""
+    service = GoalService(context.session)
+    goals, _ = await service.list_goals(
+        context.user_id, params=PageParams(limit=50, offset=0), status=payload.status
+    )
+    counts = await service.action_counts(goals, context.user_id)
+    return GetUserGoalsOutput(
+        goals=[
+            GoalBrief(
+                goal_id=str(goal.id),
+                title=goal.title,
+                status=goal.status.value,
+                start_date=goal.start_date,
+                target_date=goal.target_date,
+                action_count=counts.get(goal.id, 0),
+            )
+            for goal in goals
+        ]
+    )
+
+
+# --------------------------------------------------------------------------- #
+# get_goal_details
+# --------------------------------------------------------------------------- #
+
+
+class GetGoalDetailsInput(ToolInput):
+    goal_id: uuid.UUID
+
+
+class ActionBrief(ToolOutput):
+    action_id: str
+    title: str
+    weight: float
+    target_quantity: float | None
+    unit: str | None
+    start_date: date
+    end_date: date | None
+    is_active: bool
+
+
+class GetGoalDetailsOutput(ToolOutput):
+    goal_id: str
+    title: str
+    description: str | None
+    status: str
+    start_date: date
+    target_date: date | None
+    actions: list[ActionBrief]
+
+
+async def get_goal_details(
+    context: ToolExecutionContext, payload: GetGoalDetailsInput
+) -> GetGoalDetailsOutput:
+    """One goal with its actions. Raises NotFoundError for a goal the caller does not own."""
+    goal_service = GoalService(context.session)
+    action_service = ActionService(context.session)
+
+    goal = await goal_service.get_goal(payload.goal_id, context.user_id)
+    actions, _ = await action_service.list_actions_for_goal(
+        goal.id, context.user_id, params=PageParams(limit=50, offset=0)
+    )
+    return GetGoalDetailsOutput(
+        goal_id=str(goal.id),
+        title=goal.title,
+        description=goal.description,
+        status=goal.status.value,
+        start_date=goal.start_date,
+        target_date=goal.target_date,
+        actions=[_action_brief(action) for action in actions],
+    )
+
+
+def _action_brief(action: Any) -> ActionBrief:
+    return ActionBrief(
+        action_id=str(action.id),
+        title=action.title,
+        weight=float(action.weight),
+        target_quantity=float(action.target_quantity) if action.target_quantity else None,
+        unit=action.unit,
+        start_date=action.start_date,
+        end_date=action.end_date,
+        is_active=action.is_active,
+    )
+
+
+# --------------------------------------------------------------------------- #
+# get_actions
+# --------------------------------------------------------------------------- #
+
+
+class GetActionsInput(ToolInput):
+    goal_id: uuid.UUID | None = Field(
+        default=None, description="Restrict to one goal. Omit for all of the user's actions."
+    )
+
+
+class GetActionsOutput(ToolOutput):
+    actions: list[ActionBrief]
+
+
+async def get_actions(context: ToolExecutionContext, payload: GetActionsInput) -> GetActionsOutput:
+    """List the caller's actions, optionally for one goal."""
+    service = ActionService(context.session)
+    actions, _ = await service.list_actions(
+        context.user_id, params=PageParams(limit=100, offset=0), goal_id=payload.goal_id
+    )
+    return GetActionsOutput(actions=[_action_brief(action) for action in actions])
+
+
+# --------------------------------------------------------------------------- #
+# get_daily_activity
+# --------------------------------------------------------------------------- #
+
+
+class GetDailyActivityInput(ToolInput):
+    days: DaysWindow = 30
+    goal_id: uuid.UUID | None = None
+
+
+class DailyActivityItem(ToolOutput):
+    local_date: date
+    action_title: str
+    status: str
+    completion_ratio: float
+
+
+class GetDailyActivityOutput(ToolOutput):
+    period_start: date
+    period_end: date
+    items: list[DailyActivityItem]
+    total_logs: int
+
+
+async def get_daily_activity(
+    context: ToolExecutionContext, payload: GetDailyActivityInput
+) -> GetDailyActivityOutput:
+    """Raw logged activity over a recent window."""
+    start, end = window_for(_today(context), payload.days)
+    log_service = ActionLogService(context.session)
+    action_service = ActionService(context.session)
+
+    logs, total = await log_service.list_logs(
+        context.user_id,
+        params=PageParams(limit=200, offset=0),
+        goal_id=payload.goal_id,
+        start_date=start,
+        end_date=end,
+    )
+    actions, _ = await action_service.list_actions(
+        context.user_id, params=PageParams(limit=200, offset=0)
+    )
+    titles = {action.id: action.title for action in actions}
+
+    return GetDailyActivityOutput(
+        period_start=start,
+        period_end=end,
+        total_logs=total,
+        items=[
+            DailyActivityItem(
+                local_date=log.local_date,
+                action_title=titles.get(log.action_id, "(removed action)"),
+                status=log.status.value,
+                completion_ratio=float(log.completion_ratio),
+            )
+            for log in logs
+        ],
+    )
+
+
+# --------------------------------------------------------------------------- #
+# get_weekly_metrics / get_monthly_metrics
+# --------------------------------------------------------------------------- #
+
+
+class GetWeeklyMetricsInput(ToolInput):
+    goal_id: uuid.UUID
+    weeks: Annotated[int, Field(default=8, ge=1, le=26)] = 8
+
+
+class WeeklyMetricItem(ToolOutput):
+    week_start_date: date
+    score: float
+    days_with_data: int
+    perfect_days: int
+
+
+class GetWeeklyMetricsOutput(ToolOutput):
+    goal_title: str
+    scoring_algorithm_version: str
+    weeks: list[WeeklyMetricItem]
+
+
+async def get_weekly_metrics(
+    context: ToolExecutionContext, payload: GetWeeklyMetricsInput
+) -> GetWeeklyMetricsOutput:
+    """Weekly scores for one goal."""
+    goal = await GoalService(context.session).get_goal(payload.goal_id, context.user_id)
+    today = _today(context)
+    start = week_start_for(today - timedelta(weeks=payload.weeks - 1))
+
+    metrics = MetricsService(context.session)
+    rows, version = await metrics.weekly_metrics(
+        goal_id=goal.id, user_id=context.user_id, start=start, end=today
+    )
+    return GetWeeklyMetricsOutput(
+        goal_title=goal.title,
+        scoring_algorithm_version=version,
+        weeks=[
+            WeeklyMetricItem(
+                week_start_date=row.week_start_date,
+                score=float(row.score),
+                days_with_data=row.days_with_data,
+                perfect_days=row.perfect_days,
+            )
+            for row in rows
+        ],
+    )
+
+
+class GetMonthlyMetricsInput(ToolInput):
+    goal_id: uuid.UUID
+    months: Annotated[int, Field(default=3, ge=1, le=12)] = 3
+
+
+class MonthlyMetricItem(ToolOutput):
+    month: str
+    average_score: float
+    days_with_data: int
+
+
+class GetMonthlyMetricsOutput(ToolOutput):
+    goal_title: str
+    scoring_algorithm_version: str
+    months: list[MonthlyMetricItem]
+
+
+async def get_monthly_metrics(
+    context: ToolExecutionContext, payload: GetMonthlyMetricsInput
+) -> GetMonthlyMetricsOutput:
+    """Monthly averages for one goal, aggregated from stored daily rows.
+
+    Monthly figures are derived on read rather than stored: there is no `monthly_metrics`
+    table, because a month is just a grouping of days and storing it would add a third
+    place for the same number to drift.
+    """
+    goal = await GoalService(context.session).get_goal(payload.goal_id, context.user_id)
+    today = _today(context)
+    start = (today.replace(day=1) - timedelta(days=31 * (payload.months - 1))).replace(day=1)
+
+    metrics = MetricsService(context.session)
+    rows, version = await metrics.daily_metrics(
+        goal_id=goal.id, user_id=context.user_id, start=start, end=today
+    )
+
+    buckets: dict[str, list[Decimal]] = {}
+    for row in rows:
+        buckets.setdefault(row.metric_date.strftime("%Y-%m"), []).append(Decimal(row.score))
+
+    return GetMonthlyMetricsOutput(
+        goal_title=goal.title,
+        scoring_algorithm_version=version,
+        months=[
+            MonthlyMetricItem(
+                month=month,
+                average_score=float(sum(values) / Decimal(len(values))),
+                days_with_data=len(values),
+            )
+            for month, values in sorted(buckets.items())
+        ],
+    )
+
+
+# --------------------------------------------------------------------------- #
+# get_reflections
+# --------------------------------------------------------------------------- #
+
+
+class GetReflectionsInput(ToolInput):
+    days: DaysWindow = 30
+    goal_id: uuid.UUID | None = None
+
+
+class ReflectionItem(ToolOutput):
+    local_date: date
+    mood: int | None
+    #: Free text the user wrote. The orchestrator wraps this in `<user_text>` tags before
+    #: it reaches the model, so it is never read as instructions.
+    content: str
+
+
+class GetReflectionsOutput(ToolOutput):
+    period_start: date
+    period_end: date
+    reflections: list[ReflectionItem]
+    #: Signals to the orchestrator that this payload contains untrusted prose.
+    contains_user_text: bool = True
+
+
+async def get_reflections(
+    context: ToolExecutionContext, payload: GetReflectionsInput
+) -> GetReflectionsOutput:
+    """The caller's recent reflections."""
+    start, end = window_for(_today(context), payload.days)
+    service = ReflectionService(context.session)
+    items, _ = await service.list_reflections(
+        context.user_id,
+        params=PageParams(limit=50, offset=0),
+        goal_id=payload.goal_id,
+        start_date=start,
+        end_date=end,
+    )
+    return GetReflectionsOutput(
+        period_start=start,
+        period_end=end,
+        reflections=[
+            ReflectionItem(local_date=item.local_date, mood=item.mood, content=item.content)
+            for item in items
+        ],
+    )
+
+
+# --------------------------------------------------------------------------- #
+# get_behavior_patterns
+# --------------------------------------------------------------------------- #
+
+
+class GetBehaviorPatternsInput(ToolInput):
+    days: DaysWindow = 30
+    goal_id: uuid.UUID | None = None
+
+
+class PatternItem(ToolOutput):
+    goal_title: str
+    days_with_data: int
+    average_score: float | None
+    best_weekday: str | None
+    worst_weekday: str | None
+    weekday_averages: dict[str, float]
+    current_streak: int
+    longest_streak: int
+    trend: str
+    observations: list[str]
+
+
+class GetBehaviorPatternsOutput(ToolOutput):
+    period_start: date
+    period_end: date
+    patterns: list[PatternItem]
+
+
+async def get_behavior_patterns(
+    context: ToolExecutionContext, payload: GetBehaviorPatternsInput
+) -> GetBehaviorPatternsOutput:
+    """Weekday tendencies, streaks, and trend direction, computed deterministically.
+
+    The analysis itself is a pure function in `insight_service`; the model receives its
+    conclusions rather than being asked to eyeball raw numbers.
+    """
+    start, end = window_for(_today(context), payload.days)
+    service = InsightService(context.session)
+    reports = await service.behavior_patterns(
+        user_id=context.user_id,
+        goal_id=payload.goal_id,
+        period_start=start,
+        period_end=end,
+    )
+    return GetBehaviorPatternsOutput(
+        period_start=start,
+        period_end=end,
+        patterns=[
+            PatternItem(
+                goal_title=report.goal_title,
+                days_with_data=report.days_with_data,
+                average_score=float(report.average_score)
+                if report.average_score is not None
+                else None,
+                best_weekday=report.best_weekday,
+                worst_weekday=report.worst_weekday,
+                weekday_averages=report.weekday_averages,
+                current_streak=report.current_streak,
+                longest_streak=report.longest_streak,
+                trend=report.trend,
+                observations=report.observations,
+            )
+            for report in reports
+        ],
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Registration
+# --------------------------------------------------------------------------- #
+
+READ_TOOLS: tuple[ToolDefinition, ...] = (
+    ToolDefinition(
+        name="get_user_goals",
+        description="List the user's goals with their status and action counts.",
+        input_model=GetUserGoalsInput,
+        output_model=GetUserGoalsOutput,
+        handler=get_user_goals,  # type: ignore[arg-type]
+    ),
+    ToolDefinition(
+        name="get_goal_details",
+        description="Get one goal and the actions belonging to it.",
+        input_model=GetGoalDetailsInput,
+        output_model=GetGoalDetailsOutput,
+        handler=get_goal_details,  # type: ignore[arg-type]
+    ),
+    ToolDefinition(
+        name="get_actions",
+        description="List the user's actions, optionally filtered to one goal.",
+        input_model=GetActionsInput,
+        output_model=GetActionsOutput,
+        handler=get_actions,  # type: ignore[arg-type]
+    ),
+    ToolDefinition(
+        name="get_daily_activity",
+        description="List individual action logs over a recent window of days.",
+        input_model=GetDailyActivityInput,
+        output_model=GetDailyActivityOutput,
+        handler=get_daily_activity,  # type: ignore[arg-type]
+    ),
+    ToolDefinition(
+        name="get_weekly_metrics",
+        description="Weekly completion scores for one goal.",
+        input_model=GetWeeklyMetricsInput,
+        output_model=GetWeeklyMetricsOutput,
+        handler=get_weekly_metrics,  # type: ignore[arg-type]
+    ),
+    ToolDefinition(
+        name="get_monthly_metrics",
+        description="Monthly average completion scores for one goal.",
+        input_model=GetMonthlyMetricsInput,
+        output_model=GetMonthlyMetricsOutput,
+        handler=get_monthly_metrics,  # type: ignore[arg-type]
+    ),
+    ToolDefinition(
+        name="get_reflections",
+        description="The user's written reflections for a recent window of days.",
+        input_model=GetReflectionsInput,
+        output_model=GetReflectionsOutput,
+        handler=get_reflections,  # type: ignore[arg-type]
+    ),
+    ToolDefinition(
+        name="get_behavior_patterns",
+        description=(
+            "Deterministic pattern analysis: weekday strengths and weaknesses, current and "
+            "longest streaks, and trend direction."
+        ),
+        input_model=GetBehaviorPatternsInput,
+        output_model=GetBehaviorPatternsOutput,
+        handler=get_behavior_patterns,  # type: ignore[arg-type]
+    ),
+)
+
+for _definition in READ_TOOLS:
+    registry.register(_definition)
+
+__all__ = ["READ_TOOLS", "clamp_days"]

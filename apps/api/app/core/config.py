@@ -1,0 +1,161 @@
+"""Application settings, loaded from the environment (and `.env` for local dev)."""
+
+from __future__ import annotations
+
+import json
+from enum import StrEnum
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic import Field, field_validator, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+API_DIR = Path(__file__).resolve().parents[2]
+
+
+class AIProvider(StrEnum):
+    MOCK = "mock"
+    AZURE_OPENAI = "azure_openai"
+
+
+class LogFormat(StrEnum):
+    JSON = "json"
+    CONSOLE = "console"
+
+
+class Settings(BaseSettings):
+    """Typed application configuration.
+
+    Every value has a safe local default except ``JWT_SECRET``, which must be
+    supplied. ``AI_PROVIDER`` deliberately defaults to ``mock`` so that neither the
+    application nor its tests ever require real Azure OpenAI credentials.
+    """
+
+    model_config = SettingsConfigDict(
+        env_file=(API_DIR / ".env"),
+        env_file_encoding="utf-8",
+        case_sensitive=False,
+        extra="ignore",
+    )
+
+    # --- General ----------------------------------------------------------
+    ENVIRONMENT: str = "local"
+    DEBUG: bool = False
+    PROJECT_NAME: str = "havBeat API"
+    API_V1_PREFIX: str = "/api/v1"
+
+    # --- Database ---------------------------------------------------------
+    DATABASE_URL: str = "postgresql+asyncpg://havbeat:havbeat@127.0.0.1:5432/havbeat"
+    DB_POOL_SIZE: int = 5
+    DB_MAX_OVERFLOW: int = 10
+    DB_ECHO: bool = False
+
+    # --- Auth -------------------------------------------------------------
+    JWT_SECRET: str = "dev-only-insecure-secret-change-me"
+    JWT_ALGORITHM: str = "HS256"
+    JWT_ACCESS_TTL: int = 900  # 15 minutes
+    JWT_REFRESH_TTL: int = 2_592_000  # 30 days
+    BCRYPT_ROUNDS: int = 12
+
+    # --- CORS -------------------------------------------------------------
+    CORS_ORIGINS: list[str] = Field(
+        default_factory=lambda: ["http://localhost:5173", "http://127.0.0.1:5173"]
+    )
+
+    # --- Rate limiting ----------------------------------------------------
+    RATE_LIMIT_ENABLED: bool = True
+    RATE_LIMIT_REQUESTS: int = 100
+    RATE_LIMIT_WINDOW_SECONDS: int = 60
+    RATE_LIMIT_AUTH_REQUESTS: int = 10
+    RATE_LIMIT_AUTH_WINDOW_SECONDS: int = 60
+
+    # --- AI ---------------------------------------------------------------
+    AI_PROVIDER: AIProvider = AIProvider.MOCK
+    AI_REQUEST_TIMEOUT_SECONDS: float = 30.0
+    AI_MAX_TOOL_ITERATIONS: int = 6
+    AI_CIRCUIT_BREAKER_THRESHOLD: int = 5
+    AI_CIRCUIT_BREAKER_COOLDOWN_SECONDS: float = 60.0
+    AI_PROPOSAL_TTL_SECONDS: int = 86_400  # 24 hours
+
+    AZURE_OPENAI_ENDPOINT: str | None = None
+    AZURE_OPENAI_API_KEY: str | None = None
+    AZURE_OPENAI_API_VERSION: str = "2024-06-01"
+    AZURE_OPENAI_DEPLOYMENT: str | None = None
+
+    # --- Logging ----------------------------------------------------------
+    LOG_LEVEL: str = "INFO"
+    LOG_FORMAT: LogFormat = LogFormat.CONSOLE
+
+    # ------------------------------------------------------------------ #
+    # Validators
+    # ------------------------------------------------------------------ #
+
+    @field_validator("CORS_ORIGINS", mode="before")
+    @classmethod
+    def _parse_cors_origins(cls, value: object) -> object:
+        """Accept a JSON array or a comma-separated string."""
+        if isinstance(value, str):
+            raw = value.strip()
+            if not raw:
+                return []
+            if raw.startswith("["):
+                return json.loads(raw)
+            return [item.strip() for item in raw.split(",") if item.strip()]
+        return value
+
+    @field_validator("DATABASE_URL")
+    @classmethod
+    def _require_async_driver(cls, value: str) -> str:
+        if not value.startswith("postgresql+asyncpg://"):
+            raise ValueError(
+                "DATABASE_URL must use the asyncpg driver, "
+                "e.g. postgresql+asyncpg://user:pw@host:5432/db"
+            )
+        return value
+
+    @field_validator("LOG_LEVEL")
+    @classmethod
+    def _validate_log_level(cls, value: str) -> str:
+        allowed = {"CRITICAL", "ERROR", "WARNING", "INFO", "DEBUG"}
+        upper = value.upper()
+        if upper not in allowed:
+            raise ValueError(f"LOG_LEVEL must be one of {sorted(allowed)}")
+        return upper
+
+    @model_validator(mode="after")
+    def _validate_provider_credentials(self) -> Settings:
+        """Azure credentials are required only when Azure is actually selected."""
+        if self.AI_PROVIDER is AIProvider.AZURE_OPENAI:
+            missing = [
+                name
+                for name in (
+                    "AZURE_OPENAI_ENDPOINT",
+                    "AZURE_OPENAI_API_KEY",
+                    "AZURE_OPENAI_DEPLOYMENT",
+                )
+                if not getattr(self, name)
+            ]
+            if missing:
+                raise ValueError(
+                    f"AI_PROVIDER=azure_openai requires: {', '.join(missing)}. "
+                    "Use AI_PROVIDER=mock for local development and tests."
+                )
+        return self
+
+    @property
+    def sync_database_url(self) -> str:
+        """Synchronous form of the URL, for tooling that cannot speak asyncpg."""
+        return self.DATABASE_URL.replace("postgresql+asyncpg://", "postgresql://", 1)
+
+    @property
+    def is_production(self) -> bool:
+        return self.ENVIRONMENT.lower() in {"prod", "production"}
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    """Process-wide settings singleton."""
+    return Settings()
+
+
+settings = get_settings()

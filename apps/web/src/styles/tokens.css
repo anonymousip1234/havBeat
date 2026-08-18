@@ -1,0 +1,62 @@
+/*
+ * havBeat design tokens.
+ *
+ * The palette is deliberately not "enterprise dashboard": a deep indigo-to-teal
+ * spectrum that reads as movement (momentum), water/air (calm) and dawn (future).
+ * Every colour is a semantic name, never a raw hex, so dark mode is a token swap.
+ */
+
+:root {
+  --radius: 0.9rem;
+
+  /* Surfaces */
+  --background: 210 40% 99%;
+  --foreground: 224 38% 12%;
+  --card: 0 0% 100%;
+  --card-foreground: 224 38% 12%;
+  --muted: 214 32% 95%;
+  --muted-foreground: 220 12% 42%;
+  --border: 216 24% 89%;
+  --input: 216 24% 86%;
+  --ring: 199 84% 42%;
+
+  /* Actions */
+  --primary: 224 64% 26%;
+  --primary-foreground: 210 40% 98%;
+  --secondary: 214 32% 94%;
+  --secondary-foreground: 224 38% 16%;
+  --destructive: 358 66% 48%;
+  --destructive-foreground: 0 0% 100%;
+
+  /* Identity accents */
+  --accent-momentum: 199 89% 45%; /* forward motion, today */
+  --accent-calm: 176 52% 45%; /* reflection, steadiness */
+  --accent-future: 262 63% 58%; /* the future you */
+  --accent-growth: 152 52% 40%; /* progress, streaks */
+  --accent-warn: 32 88% 48%; /* attention, not alarm */
+}
+
+.dark {
+  --background: 226 40% 7%;
+  --foreground: 210 34% 94%;
+  --card: 226 34% 11%;
+  --card-foreground: 210 34% 94%;
+  --muted: 226 26% 16%;
+  --muted-foreground: 218 14% 66%;
+  --border: 226 24% 20%;
+  --input: 226 24% 24%;
+  --ring: 199 89% 55%;
+
+  --primary: 210 40% 96%;
+  --primary-foreground: 224 64% 16%;
+  --secondary: 226 26% 18%;
+  --secondary-foreground: 210 34% 94%;
+  --destructive: 358 70% 56%;
+  --destructive-foreground: 0 0% 100%;
+
+  --accent-momentum: 197 92% 58%;
+  --accent-calm: 175 58% 55%;
+  --accent-future: 262 78% 70%;
+  --accent-growth: 152 55% 52%;
+  --accent-warn: 34 92% 60%;
+}

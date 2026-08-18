@@ -1,0 +1,72 @@
+@import "./tokens.css";
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+
+  html {
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  body {
+    @apply bg-background text-foreground antialiased;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+
+  ::selection {
+    background-color: hsl(var(--accent-momentum) / 0.25);
+  }
+}
+
+@layer components {
+  /* A soft aurora field used behind the landing hero and the dashboard header.
+     Communicates growth/forward motion without any chart-junk or admin-panel feel. */
+  .aurora {
+    position: absolute;
+    inset: -30% -10% auto -10%;
+    height: 70vh;
+    pointer-events: none;
+    background:
+      radial-gradient(38% 44% at 18% 28%, hsl(var(--accent-momentum) / 0.28), transparent 70%),
+      radial-gradient(34% 40% at 74% 18%, hsl(var(--accent-future) / 0.24), transparent 72%),
+      radial-gradient(40% 38% at 52% 68%, hsl(var(--accent-calm) / 0.18), transparent 74%);
+    filter: blur(6px);
+  }
+
+  .text-gradient-future {
+    background-image: linear-gradient(
+      100deg,
+      hsl(var(--accent-momentum)),
+      hsl(var(--accent-future)) 58%,
+      hsl(var(--accent-calm))
+    );
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
+
+  .hairline {
+    background-image: linear-gradient(
+      90deg,
+      transparent,
+      hsl(var(--border)) 12%,
+      hsl(var(--border)) 88%,
+      transparent
+    );
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+}

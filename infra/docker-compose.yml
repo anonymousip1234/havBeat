@@ -1,0 +1,59 @@
+name: havbeat
+
+services:
+  postgres:
+    image: postgres:16
+    container_name: havbeat-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: havbeat
+      POSTGRES_PASSWORD: havbeat
+      POSTGRES_DB: havbeat
+    ports:
+      - "5432:5432"
+    volumes:
+      - havbeat-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U havbeat -d havbeat"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  api:
+    build:
+      context: ../apps/api
+      dockerfile: Dockerfile
+    container_name: havbeat-api
+    restart: unless-stopped
+    env_file:
+      - ../apps/api/.env
+    environment:
+      # Inside the compose network the database host is the service name, which
+      # overrides whatever 127.0.0.1-style URL .env uses for host-side runs.
+      DATABASE_URL: postgresql+asyncpg://havbeat:havbeat@postgres:5432/havbeat
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command: >
+      sh -c "alembic upgrade head &&
+             uvicorn app.main:create_app --factory --host 0.0.0.0 --port 8000"
+
+  # The frontend is built in a later pass. Uncomment once apps/web exists.
+  # web:
+  #   build:
+  #     context: ../apps/web
+  #     dockerfile: Dockerfile
+  #   container_name: havbeat-web
+  #   restart: unless-stopped
+  #   environment:
+  #     VITE_API_BASE_URL: http://localhost:8000/api/v1
+  #   ports:
+  #     - "5173:5173"
+  #   depends_on:
+  #     - api
+
+volumes:
+  havbeat-pgdata:
