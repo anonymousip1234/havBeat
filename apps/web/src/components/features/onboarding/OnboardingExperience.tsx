@@ -9,6 +9,7 @@ import {
   saveChallengesAction,
   saveFocusAreasAction,
   saveFutureYouAction,
+  savePreferencesAction,
 } from "@/lib/actions/onboarding";
 import type {
   Action,
@@ -17,9 +18,11 @@ import type {
   Goal,
   GoalDurationBand,
   LifeStage,
+  MotivationStyle,
   OnboardingActionsResult,
   OnboardingGoalResult,
   OnboardingState,
+  ReflectionTimePreference,
 } from "@/lib/api/types";
 
 import { AboutYouStep } from "./AboutYouStep";
@@ -30,6 +33,7 @@ import { GoalStep } from "./GoalStep";
 import { CHALLENGE_OPTIONS, FOCUS_AREA_OPTIONS, STEP_LABELS } from "./options";
 import { OnboardingClosing } from "./OnboardingClosing";
 import { OnboardingProgress } from "./OnboardingProgress";
+import { PreferencesStep } from "./PreferencesStep";
 
 /**
  * Everything a step can edit, lifted up here rather than owned locally by each step
@@ -47,6 +51,9 @@ interface Draft {
   goalDescription: string;
   durationBand: GoalDurationBand | null;
   actionTitles: string[];
+  reflectionTime: ReflectionTimePreference | null;
+  reflectionTimeCustom: string;
+  motivationStyle: MotivationStyle | null;
 }
 
 function draftFrom(state: OnboardingState, goal: Goal | null, actions: Action[]): Draft {
@@ -60,12 +67,21 @@ function draftFrom(state: OnboardingState, goal: Goal | null, actions: Action[])
     goalDescription: goal?.description ?? "",
     durationBand: state.primary_goal_duration_band,
     actionTitles: actions.length > 0 ? actions.map((action) => action.title) : ["", "", ""],
+    reflectionTime: state.reflection_time_preference,
+    reflectionTimeCustom: state.reflection_time_custom ?? "",
+    motivationStyle: state.motivation_style,
   };
 }
 
-/** Where a resumed session should land. Any stage from "goal" onward opens on the
- * combined Goal + Actions step — which of its two parts to show is then decided by
- * whether a goal already exists (see the render logic below), not by this mapping. */
+/**
+ * Where a resumed session should land. Any stage from "goal" onward opens on the
+ * combined Goal + Actions step (index 5) — which of its two parts to show is then
+ * decided by whether a goal already exists (see the render logic below), not by this
+ * mapping. Index 4, the optional Preferences interstitial, is deliberately never a
+ * resume target: it has no backing `OnboardingStage` (see `PreferencesStep`), so a
+ * session resumed past Future You goes straight to Goal + Actions rather than
+ * re-showing an optional screen that already had its one chance in a fresh pass.
+ */
 function stepIndexForStage(stage: OnboardingState["current_stage"]): number {
   switch (stage) {
     case "about_you":
@@ -77,7 +93,7 @@ function stepIndexForStage(stage: OnboardingState["current_stage"]): number {
     case "future_you":
       return 3;
     default:
-      return 4;
+      return 5;
   }
 }
 
@@ -85,10 +101,12 @@ export function OnboardingExperience({
   initialState,
   initialGoal,
   initialActions,
+  timezone,
 }: {
   initialState: OnboardingState;
   initialGoal: Goal | null;
   initialActions: Action[];
+  timezone: string;
 }) {
   const [state, setState] = React.useState(initialState);
   const [goal, setGoal] = React.useState(initialGoal);
@@ -120,9 +138,17 @@ export function OnboardingExperience({
     );
   }
 
+  // The optional Preferences interstitial (index 4) has no segment of its own in
+  // `STEP_LABELS` — it sits between "Future YOU" and "Goal & actions" without adding a
+  // sixth counted step. Goal & actions (index 5) still displays as the bar's last
+  // segment, hence the -1.
+  const progressIndex = stepIndex > 4 ? stepIndex - 1 : stepIndex;
+
   return (
     <div>
-      <OnboardingProgress stepIndex={stepIndex} stepLabels={STEP_LABELS} />
+      {stepIndex === 4 ? null : (
+        <OnboardingProgress stepIndex={progressIndex} stepLabels={STEP_LABELS} />
+      )}
 
       <div className="mt-8">
         {stepIndex === 0 ? (
@@ -188,7 +214,26 @@ export function OnboardingExperience({
           />
         ) : null}
 
-        {stepIndex === 4 && !goal ? (
+        {stepIndex === 4 ? (
+          <PreferencesStep
+            reflectionTime={draft.reflectionTime}
+            reflectionTimeCustom={draft.reflectionTimeCustom}
+            motivationStyle={draft.motivationStyle}
+            timezone={timezone}
+            onReflectionTimeChange={(value) => patch({ reflectionTime: value })}
+            onReflectionTimeCustomChange={(value) => patch({ reflectionTimeCustom: value })}
+            onMotivationStyleChange={(value) => patch({ motivationStyle: value })}
+            action={savePreferencesAction}
+            onBack={goBack}
+            onSkip={() => setStepIndex(5)}
+            onSuccess={(next) => {
+              setState(next);
+              setStepIndex(5);
+            }}
+          />
+        ) : null}
+
+        {stepIndex === 5 && !goal ? (
           <GoalStep
             title={draft.goalTitle}
             description={draft.goalDescription}
@@ -205,7 +250,7 @@ export function OnboardingExperience({
           />
         ) : null}
 
-        {stepIndex === 4 && goal ? (
+        {stepIndex === 5 && goal ? (
           <ActionsStep
             goalTitle={goal.title}
             titles={draft.actionTitles}

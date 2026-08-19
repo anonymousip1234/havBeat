@@ -1,4 +1,11 @@
-import type { Challenge, FocusArea, GoalDurationBand, LifeStage } from "@/lib/api/types";
+import type {
+  Challenge,
+  FocusArea,
+  GoalDurationBand,
+  LifeStage,
+  MotivationStyle,
+  ReflectionTimePreference,
+} from "@/lib/api/types";
 
 /**
  * Display copy for every enum the onboarding API accepts. Kept as ordered arrays (not a
@@ -48,6 +55,23 @@ export const GOAL_DURATION_OPTIONS: { value: GoalDurationBand; label: string; hi
   { value: "short_term", label: "Short-term", hint: "Days / weeks" },
   { value: "medium_term", label: "Medium-term", hint: "1–6 months" },
   { value: "long_term", label: "Long-term", hint: "6 months+" },
+];
+
+export const REFLECTION_TIME_OPTIONS: {
+  value: ReflectionTimePreference;
+  label: string;
+  hint: string;
+}[] = [
+  { value: "before_sleep", label: "Before sleeping", hint: "The last thing you do each day" },
+  { value: "evening", label: "Evening", hint: "Sometime after your day winds down" },
+  { value: "custom", label: "Custom time", hint: "Pick your own, in your own timezone" },
+];
+
+export const MOTIVATION_STYLE_OPTIONS: { value: MotivationStyle; label: string; hint: string }[] = [
+  { value: "gentle", label: "Gentle & supportive", hint: "Encouraging, never harsh about a miss" },
+  { value: "direct", label: "Direct & accountable", hint: "Plain, no-nonsense, keeps you honest" },
+  { value: "data_driven", label: "Data-driven", hint: "Leads with numbers, trends, and streaks" },
+  { value: "mixed", label: "A mix of all three", hint: "Whichever fits the moment" },
 ];
 
 export const MAX_SELECTIONS = 3;

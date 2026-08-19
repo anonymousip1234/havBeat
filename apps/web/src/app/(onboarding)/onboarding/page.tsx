@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 
 import { OnboardingExperience } from "@/components/features/onboarding/OnboardingExperience";
 import { BrandMark } from "@/components/layout/BrandMark";
+import { getCurrentUser } from "@/lib/api/auth";
 import { getGoal, listActions } from "@/lib/api/goals";
 import { startOnboarding } from "@/lib/api/onboarding";
 import type { Action, Goal } from "@/lib/api/types";
@@ -20,7 +21,7 @@ export const dynamic = "force-dynamic";
  * reaches Stage 5 and reloads lands exactly back where they were, with real data.
  */
 export default async function OnboardingPage() {
-  const state = await startOnboarding();
+  const [state, user] = await Promise.all([startOnboarding(), getCurrentUser()]);
 
   let goal: Goal | null = null;
   let actions: Action[] = [];
@@ -39,7 +40,12 @@ export default async function OnboardingPage() {
           <BrandMark />
           <span className="text-lg font-semibold tracking-tight">havBeat</span>
         </div>
-        <OnboardingExperience initialState={state} initialGoal={goal} initialActions={actions} />
+        <OnboardingExperience
+          initialState={state}
+          initialGoal={goal}
+          initialActions={actions}
+          timezone={user.timezone}
+        />
       </div>
     </div>
   );

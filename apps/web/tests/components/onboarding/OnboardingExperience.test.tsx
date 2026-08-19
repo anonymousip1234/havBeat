@@ -5,20 +5,23 @@ import { describe, expect, it, vi } from "vitest";
 import { OnboardingExperience } from "@/components/features/onboarding/OnboardingExperience";
 import type { OnboardingState } from "@/lib/api/types";
 
-const { saveAboutYouAction, completeOnboardingAction } = vi.hoisted(() => ({
-  saveAboutYouAction: vi.fn(),
-  completeOnboardingAction: vi.fn(),
-}));
+const { saveAboutYouAction, saveFutureYouAction, savePreferencesAction, completeOnboardingAction } =
+  vi.hoisted(() => ({
+    saveAboutYouAction: vi.fn(),
+    saveFutureYouAction: vi.fn(),
+    savePreferencesAction: vi.fn(),
+    completeOnboardingAction: vi.fn(),
+  }));
 
-// Only `saveAboutYouAction` and `completeOnboardingAction` are exercised below; the rest
-// just need to exist as callable stubs so `OnboardingExperience` (which imports every
-// action module-level, matching `@/lib/actions/*` convention) can render without those
-// steps ever being reached.
+// Only the actions above are exercised below; the rest just need to exist as callable
+// stubs so `OnboardingExperience` (which imports every action module-level, matching
+// `@/lib/actions/*` convention) can render without those steps ever being reached.
 vi.mock("@/lib/actions/onboarding", () => ({
   saveAboutYouAction: (...args: unknown[]) => saveAboutYouAction(...args),
   saveFocusAreasAction: vi.fn(),
   saveChallengesAction: vi.fn(),
-  saveFutureYouAction: vi.fn(),
+  saveFutureYouAction: (...args: unknown[]) => saveFutureYouAction(...args),
+  savePreferencesAction: (...args: unknown[]) => savePreferencesAction(...args),
   createOnboardingGoalAction: vi.fn(),
   createOnboardingActionsAction: vi.fn(),
   completeOnboardingAction: (...args: unknown[]) => completeOnboardingAction(...args),
@@ -79,6 +82,7 @@ describe("OnboardingExperience", () => {
         initialState={{ ...baseState, current_stage: "future_you", life_stage: "professional" }}
         initialGoal={null}
         initialActions={[]}
+        timezone="UTC"
       />,
     );
 
@@ -97,6 +101,7 @@ describe("OnboardingExperience", () => {
         initialState={{ ...baseState, current_stage: "check_in_intro", primary_goal_id: "g1" }}
         initialGoal={goal}
         initialActions={[action]}
+        timezone="UTC"
       />,
     );
 
@@ -119,6 +124,7 @@ describe("OnboardingExperience", () => {
         initialState={{ ...baseState, current_stage: "complete", status: "completed", primary_goal_id: "g1" }}
         initialGoal={goal}
         initialActions={[action]}
+        timezone="UTC"
       />,
     );
 
@@ -132,7 +138,7 @@ describe("OnboardingExperience", () => {
       data: { ...baseState, life_stage: "student", current_stage: "what_matters" },
     });
 
-    render(<OnboardingExperience initialState={baseState} initialGoal={null} initialActions={[]} />);
+    render(<OnboardingExperience initialState={baseState} initialGoal={null} initialActions={[]} timezone="UTC" />);
 
     await userEvent.click(screen.getByText("Student"));
     await userEvent.click(screen.getByRole("button", { name: /continue/i }));
@@ -147,5 +153,112 @@ describe("OnboardingExperience", () => {
     // Back on Stage 1, with the earlier answer still selected — nothing was lost.
     expect(await screen.findByRole("heading", { name: /what best describes you/i })).toBeInTheDocument();
     expect(screen.getByRole("radio", { name: /^student$/i })).toBeChecked();
+  });
+
+  it("offers optional Preferences after Future You, outside the counted progress bar", async () => {
+    saveFutureYouAction.mockResolvedValue({
+      status: "success",
+      data: { ...baseState, current_stage: "future_you", future_you_statement: "Disciplined." },
+    });
+
+    render(
+      <OnboardingExperience
+        initialState={{
+          ...baseState,
+          current_stage: "future_you",
+          life_stage: "professional",
+          future_you_statement: "Disciplined.",
+        }}
+        initialGoal={null}
+        initialActions={[]}
+        timezone="Europe/Berlin"
+      />,
+    );
+
+    await userEvent.click(screen.getByRole("button", { name: /continue/i }));
+
+    expect(
+      await screen.findByRole("heading", { name: /want havbeat to feel more like you/i }),
+    ).toBeInTheDocument();
+    // Optional and unnumbered: it must not claim a segment in the required 5-step bar.
+    expect(screen.queryByLabelText(/onboarding progress/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/step \d of 5/i)).not.toBeInTheDocument();
+  });
+
+  it("Skip for now advances to Goal without calling savePreferencesAction", async () => {
+    render(
+      <OnboardingExperience
+        initialState={{
+          ...baseState,
+          current_stage: "future_you",
+          life_stage: "professional",
+          future_you_statement: "Disciplined.",
+        }}
+        initialGoal={null}
+        initialActions={[]}
+        timezone="UTC"
+      />,
+    );
+
+    saveFutureYouAction.mockResolvedValue({
+      status: "success",
+      data: { ...baseState, current_stage: "future_you" },
+    });
+    await userEvent.click(screen.getByRole("button", { name: /continue/i }));
+    await screen.findByRole("heading", { name: /want havbeat to feel more like you/i });
+
+    await userEvent.click(screen.getByRole("button", { name: /skip for now/i }));
+
+    expect(
+      await screen.findByRole("heading", { name: /turn your intention into a goal/i }),
+    ).toBeInTheDocument();
+    expect(savePreferencesAction).not.toHaveBeenCalled();
+  });
+
+  it("saves a chosen preference and advances to Goal, with the custom time field gated on the Custom option", async () => {
+    render(
+      <OnboardingExperience
+        initialState={{
+          ...baseState,
+          current_stage: "future_you",
+          life_stage: "professional",
+          future_you_statement: "Disciplined.",
+        }}
+        initialGoal={null}
+        initialActions={[]}
+        timezone="Asia/Kolkata"
+      />,
+    );
+
+    saveFutureYouAction.mockResolvedValue({
+      status: "success",
+      data: { ...baseState, current_stage: "future_you" },
+    });
+    await userEvent.click(screen.getByRole("button", { name: /continue/i }));
+    await screen.findByRole("heading", { name: /want havbeat to feel more like you/i });
+
+    // The custom time input only appears once "Custom time" is chosen.
+    expect(screen.queryByLabelText(/pick a time/i)).not.toBeInTheDocument();
+    await userEvent.click(screen.getByText("Custom time"));
+    expect(screen.getByText(/Asia\/Kolkata/)).toBeInTheDocument();
+
+    await userEvent.click(screen.getByText("Gentle & supportive"));
+
+    savePreferencesAction.mockResolvedValue({
+      status: "success",
+      data: {
+        ...baseState,
+        current_stage: "future_you",
+        reflection_time_preference: "custom",
+        reflection_time_custom: "22:30",
+        motivation_style: "gentle",
+      },
+    });
+    await userEvent.click(screen.getByRole("button", { name: /save & continue/i }));
+
+    expect(
+      await screen.findByRole("heading", { name: /turn your intention into a goal/i }),
+    ).toBeInTheDocument();
+    expect(savePreferencesAction).toHaveBeenCalledOnce();
   });
 });

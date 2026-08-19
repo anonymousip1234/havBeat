@@ -381,6 +381,87 @@ async def test_set_preferences_accepts_custom_with_a_time(db_session: AsyncSessi
     assert updated.reflection_time_custom == "22:30"
 
 
+@pytest.mark.parametrize(
+    "malformed",
+    ["10pm", "22:5", "9:30", "22:60", "24:00", "22-30", "", "  "],
+)
+async def test_set_preferences_rejects_a_malformed_custom_time(
+    db_session: AsyncSession, malformed: str
+) -> None:
+    """A blank/whitespace-only value is caught by the "required when CUSTOM" rule;
+    every other case here is caught by the HH:MM shape check."""
+    user = await create_user(db_session)
+    service = OnboardingService(db_session)
+    profile = await service.get_or_create_profile(user.id)
+
+    with pytest.raises(ValidationError):
+        await service.set_preferences(
+            profile,
+            reflection_time=ReflectionTimePreference.CUSTOM,
+            reflection_time_custom=malformed,
+        )
+
+
+async def test_set_preferences_never_advances_current_stage(db_session: AsyncSession) -> None:
+    """Preferences have no `OnboardingStage` of their own and must never gate or move
+    onboarding completion - unlike every required stage's setter."""
+    user = await create_user(db_session)
+    service = OnboardingService(db_session)
+    profile = await service.get_or_create_profile(user.id)
+    stage_before = profile.current_stage
+
+    updated = await service.set_preferences(
+        profile,
+        reflection_time=ReflectionTimePreference.EVENING,
+        motivation_style=MotivationStyle.GENTLE,
+    )
+
+    assert updated.current_stage is stage_before
+    assert updated.status is OnboardingStatus.NOT_STARTED
+
+
+async def test_set_preferences_custom_time_is_independent_of_user_timezone(
+    db_session: AsyncSession,
+) -> None:
+    """`reflection_time_custom` is a local wall-clock string, not a UTC instant - it
+    must not shift, be reinterpreted, or be invalidated when the owning user's
+    timezone changes later, exactly like `action_logs.local_date` is frozen at write
+    time. See `OnboardingProfile.reflection_time_custom`."""
+    user = await create_user(db_session, timezone="America/New_York")
+    service = OnboardingService(db_session)
+    profile = await service.get_or_create_profile(user.id)
+
+    await service.set_preferences(
+        profile,
+        reflection_time=ReflectionTimePreference.CUSTOM,
+        reflection_time_custom="22:30",
+    )
+
+    user.timezone = "Asia/Kolkata"
+    await db_session.flush()
+    await db_session.refresh(profile)
+
+    assert profile.reflection_time_custom == "22:30"
+    assert profile.reflection_time_preference is ReflectionTimePreference.CUSTOM
+
+
+async def test_set_preferences_editable_after_onboarding_completed(
+    db_session: AsyncSession,
+) -> None:
+    """Preferences stay editable long after onboarding is done - "editable later"
+    is not a separate mechanism, just the same optional call made again."""
+    user = await create_user(db_session)
+    service = OnboardingService(db_session)
+    profile = await service.get_or_create_profile(user.id)
+    profile.status = OnboardingStatus.COMPLETED
+    await db_session.flush()
+
+    updated = await service.set_preferences(profile, motivation_style=MotivationStyle.DATA_DRIVEN)
+
+    assert updated.motivation_style is MotivationStyle.DATA_DRIVEN
+    assert updated.status is OnboardingStatus.COMPLETED
+
+
 # --------------------------------------------------------------------------- #
 # Completion
 # --------------------------------------------------------------------------- #

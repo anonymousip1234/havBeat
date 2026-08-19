@@ -4,9 +4,11 @@ import type {
   FocusArea,
   GoalDurationBand,
   LifeStage,
+  MotivationStyle,
   OnboardingActionsResult,
   OnboardingGoalResult,
   OnboardingState,
+  ReflectionTimePreference,
 } from "./types";
 
 /**
@@ -82,6 +84,30 @@ export async function createOnboardingActions(
   return apiFetch<OnboardingActionsResult>("/onboarding/actions", {
     method: "POST",
     body: JSON.stringify({ actions: titles.map((title) => ({ title })) }),
+  });
+}
+
+export interface OnboardingPreferencesInput {
+  reflection_time?: ReflectionTimePreference | null;
+  /** Only meaningful — and only accepted — alongside `reflection_time: "custom"`. */
+  reflection_time_custom?: string | null;
+  motivation_style?: MotivationStyle | null;
+}
+
+/**
+ * Entirely optional personalization, reusing the same `OnboardingProfile` row every
+ * other onboarding step writes to — there is no separate preferences/settings table.
+ * Every field may be omitted, this never advances `current_stage`, and it is never a
+ * precondition for `completeOnboarding` below: see `PATCH /onboarding/preferences`.
+ * Also the mechanism the Settings page reuses to make these preferences editable
+ * later, long after onboarding is done.
+ */
+export async function updatePreferences(
+  input: OnboardingPreferencesInput,
+): Promise<OnboardingState> {
+  return apiFetch<OnboardingState>("/onboarding/preferences", {
+    method: "PATCH",
+    body: JSON.stringify(input),
   });
 }
 

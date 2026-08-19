@@ -537,6 +537,33 @@ async def test_preferences_rejects_invalid_motivation_style(auth_client: AsyncCl
     assert response.status_code == 422
 
 
+async def test_preferences_rejects_a_malformed_custom_time(auth_client: AsyncClient) -> None:
+    response = await auth_client.patch(
+        "/api/v1/onboarding/preferences",
+        json={"reflection_time": "custom", "reflection_time_custom": "6pm"},
+    )
+    assert response.status_code == 422
+
+
+async def test_preferences_are_settable_without_ever_calling_start(
+    auth_client: AsyncClient,
+) -> None:
+    """`PATCH /preferences` auto-creates the profile like every other write endpoint -
+    it must not require `POST /onboarding/start` first, since it is meant to be
+    reachable from a settings screen long after (or entirely without) the wizard."""
+    response = await auth_client.patch(
+        "/api/v1/onboarding/preferences",
+        json={"reflection_time": "before_sleep", "motivation_style": "mixed"},
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["reflection_time_preference"] == "before_sleep"
+    assert body["motivation_style"] == "mixed"
+    # Untouched by an endpoint that has nothing to do with the required stages.
+    assert body["current_stage"] == "about_you"
+    assert body["status"] == "not_started"
+
+
 # --------------------------------------------------------------------------- #
 # Completion
 # --------------------------------------------------------------------------- #

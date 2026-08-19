@@ -114,9 +114,14 @@ class OnboardingProfile(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     reflection_time_preference: Mapped[ReflectionTimePreference | None] = mapped_column(
         pg_enum(ReflectionTimePreference, "reflection_time_preference"), nullable=True
     )
-    #: Only meaningful when `reflection_time_preference is CUSTOM`; enforced in the
-    #: service rather than a cross-column CHECK, matching how `ActionCreate` validates
-    #: the analogous `unit` / `target_quantity` pairing in the schema layer instead.
+    #: A 24-hour "HH:MM" **local** wall-clock time (e.g. "22:30") - a plain string, not
+    #: a `Time`/`DateTime` column, precisely so nothing here ever bakes in a UTC offset.
+    #: Like `action_logs.local_date`, it is always interpreted against the user's own
+    #: `User.timezone` at the point it is used, and changing that timezone later never
+    #: rewrites this value. Only meaningful when `reflection_time_preference is CUSTOM`;
+    #: both that pairing rule and the HH:MM format are enforced in the service rather
+    #: than a cross-column CHECK, matching how `ActionCreate` validates the analogous
+    #: `unit` / `target_quantity` pairing in the schema layer instead.
     reflection_time_custom: Mapped[str | None] = mapped_column(String(64), nullable=True)
     motivation_style: Mapped[MotivationStyle | None] = mapped_column(
         pg_enum(MotivationStyle, "motivation_style"), nullable=True

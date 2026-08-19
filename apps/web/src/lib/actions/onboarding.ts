@@ -9,15 +9,18 @@ import {
   updateChallenges,
   updateFocusAreas,
   updateFutureYou,
+  updatePreferences,
 } from "@/lib/api/onboarding";
 import type {
   Challenge,
   FocusArea,
   GoalDurationBand,
   LifeStage,
+  MotivationStyle,
   OnboardingActionsResult,
   OnboardingGoalResult,
   OnboardingState,
+  ReflectionTimePreference,
 } from "@/lib/api/types";
 
 import { fieldErrorsFromDetails, type FormState } from "./types";
@@ -192,6 +195,36 @@ export async function createOnboardingActionsAction(
 
   try {
     return { status: "success", data: await createOnboardingActions(titles) };
+  } catch (error) {
+    return failureState(error);
+  }
+}
+
+/**
+ * Entirely optional, and the *only* onboarding action that never fails on an empty
+ * submission — every field may be blank, matching `PATCH /onboarding/preferences`
+ * accepting `{}`. `PreferencesStep`'s own "Skip for now" control does not even call
+ * this; it advances locally without a network call at all. This is also what the
+ * Settings page's editor calls later, so "editable later" is the same call again,
+ * not a second mechanism.
+ */
+export async function savePreferencesAction(
+  _prev: OnboardingStepState,
+  formData: FormData,
+): Promise<OnboardingStepState> {
+  const reflectionTime = String(formData.get("reflection_time") ?? "").trim();
+  const reflectionTimeCustom = String(formData.get("reflection_time_custom") ?? "").trim();
+  const motivationStyle = String(formData.get("motivation_style") ?? "").trim();
+
+  try {
+    return {
+      status: "success",
+      data: await updatePreferences({
+        reflection_time: (reflectionTime || null) as ReflectionTimePreference | null,
+        reflection_time_custom: reflectionTimeCustom || null,
+        motivation_style: (motivationStyle || null) as MotivationStyle | null,
+      }),
+    };
   } catch (error) {
     return failureState(error);
   }

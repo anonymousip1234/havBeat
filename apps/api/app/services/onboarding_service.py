@@ -22,6 +22,7 @@ their validation rules (title uniqueness, `MAX_GOALS_PER_USER`, `MAX_ACTIONS_PER
 
 from __future__ import annotations
 
+import re
 import uuid
 from collections.abc import Sequence
 from datetime import UTC, date, datetime, timedelta
@@ -66,6 +67,15 @@ from app.services.scoring_service import current_local_date, resolve_timezone
 
 MAX_FOCUS_AREAS = 3
 MAX_CHALLENGES = 3
+
+#: 24-hour wall-clock time, e.g. "22:30" - deliberately just a shape check, not a
+#: timezone conversion. `reflection_time_custom` is stored and always read back as a
+#: *local* time in the caller's own `User.timezone`, exactly like `local_date` on
+#: `action_logs` - see `set_preferences` below. Validated here (the service), not only
+#: in `OnboardingPreferencesUpdate`, so a future `app/ai/tools/*` caller that invokes
+#: this method directly - bypassing the REST schema entirely, per the project's one
+#: validated code path per operation rule - cannot store a malformed value either.
+_LOCAL_TIME_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 
 #: MVP activation guardrail (spec: "3-7 actions"). Independent of, and tighter than,
 #: ActionService.MAX_ACTIONS_PER_GOAL=50, which still applies underneath for actions
@@ -498,6 +508,21 @@ class OnboardingService:
         reflection_time_custom: str | None = None,
         motivation_style: MotivationStyle | None = None,
     ) -> OnboardingProfile:
+        """Optional personalization: never required, never a stage gate.
+
+        Every argument may be omitted or `None` - unlike every other onboarding
+        setter, this one has no corresponding `OnboardingStage` and never calls
+        `_advance`, which is what makes it callable at any point (during onboarding
+        or long after, from a settings screen) without disturbing where a resumed
+        wizard session lands.
+
+        `reflection_time_custom` is a **local** wall-clock time (`"22:30"`), always
+        interpreted against the caller's own `User.timezone` at the point it is ever
+        used - never converted to or stored as UTC. That is also why validating it
+        here, in the schema, only checks its length: the actual format and the
+        custom-requires-CUSTOM rule are product rules with a friendly message, same
+        tier as everything else in this file.
+        """
         custom = (reflection_time_custom or "").strip() or None
         if reflection_time is ReflectionTimePreference.CUSTOM and custom is None:
             raise ValidationError(
@@ -506,6 +531,11 @@ class OnboardingService:
         if reflection_time is not ReflectionTimePreference.CUSTOM and custom is not None:
             raise ValidationError(
                 "reflection_time_custom is only meaningful when reflection_time is 'custom'."
+            )
+        if custom is not None and not _LOCAL_TIME_RE.match(custom):
+            raise ValidationError(
+                f"reflection_time_custom must be a 24-hour time in HH:MM format (e.g. "
+                f"'22:30'), interpreted in your own profile timezone — got '{custom}'."
             )
 
         profile.reflection_time_preference = reflection_time
