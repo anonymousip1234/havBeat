@@ -4,6 +4,7 @@ import { notFound } from "next/navigation";
 import { Construction, Pencil } from "lucide-react";
 
 import { PageHeader } from "@/components/layout/PageHeader";
+import { GoalAnalysisSection } from "@/components/features/goal-analysis/GoalAnalysisSection";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -128,15 +129,19 @@ export default async function GoalDetailPage({
           </Card>
         </div>
 
+        <div className="mt-5">
+          <GoalAnalysisSection goalId={goal.id} />
+        </div>
+
         <div className="mt-5 rounded-lg border border-dashed border-border p-6">
           <div className="flex items-center gap-3">
             <Construction className="h-5 w-5 text-warn" />
             <p className="text-base font-medium">Coming soon on this page</p>
           </div>
           <ul className="mt-3 space-y-1.5 text-sm text-muted-foreground">
-            <li>Score history — daily and weekly rows, with undefined days shown as undefined.</li>
             <li>Adding and pausing actions, including weights and quantified targets.</li>
             <li>Rule-based insights generated for this goal, with the evidence behind each.</li>
+            <li>AI-generated explanations of the trends above, grounded in this same evidence.</li>
           </ul>
         </div>
       </div>

@@ -250,6 +250,97 @@ export interface MetricsSummary {
 }
 
 // --------------------------------------------------------------------------- //
+// Goal Analysis Dashboard (mirrors app/schemas/dashboard.py field-for-field)
+// --------------------------------------------------------------------------- //
+
+/** Mirrors `app.services.scoring_service.ActionTrendClassification`. */
+export type TrendClassification = "IMPROVING" | "DECLINING" | "STABLE" | "INSUFFICIENT_DATA";
+
+/**
+ * `delta_percentage_points` is already in percentage-point units (14.00 means "+14
+ * percentage points") — never re-derive a percent-of-percent from it, and never label
+ * it with a "%" suffix directly (see `formatPercentagePoints`).
+ */
+export interface TrendPoint {
+  current_rate: string | null;
+  previous_rate: string | null;
+  delta_percentage_points: string | null;
+  classification: TrendClassification;
+}
+
+export interface TodaySnapshot {
+  local_date: string;
+  has_data: boolean;
+  momentum: string | null;
+  achievement: string | null;
+  eligible_action_count: number | null;
+  completed_action_count: number | null;
+  missed_action_count: number | null;
+}
+
+export interface WeekSnapshot {
+  week_start: string;
+  week_end: string;
+  has_data: boolean;
+  achievement: string | null;
+  net_action_score: string | null;
+  trend: TrendPoint;
+}
+
+export interface WeekPoint {
+  label: string;
+  week_start: string;
+  week_end: string;
+  achievement: string | null;
+}
+
+export type PeriodKind = "calendar_month" | "goal_period";
+
+export interface MonthSnapshot {
+  period_kind: PeriodKind;
+  period_start: string;
+  period_end: string;
+  has_data: boolean;
+  achievement: string | null;
+  net_action_score: string | null;
+  weeks: WeekPoint[];
+}
+
+export interface ActionCompletion {
+  action_id: string;
+  title: string;
+  eligible_count: number;
+  completed_count: number;
+  missed_count: number;
+  completion_rate: string | null;
+  net_score: string | null;
+  classification: TrendClassification;
+}
+
+export interface ActionsSummary {
+  strongest: ActionCompletion | null;
+  weakest: ActionCompletion | null;
+  items: ActionCompletion[];
+}
+
+export interface TrendSection {
+  weeks: WeekPoint[];
+  change: TrendPoint | null;
+}
+
+/** `GET /goals/{goal_id}/dashboard` — the Goal Analysis Dashboard, Phase H. */
+export interface GoalAnalysisDashboard {
+  goal_id: string;
+  goal_title: string;
+  scoring_algorithm_version: string;
+  today: TodaySnapshot;
+  week: WeekSnapshot;
+  month: MonthSnapshot;
+  actions: ActionsSummary;
+  trend: TrendSection;
+}
+
+// --------------------------------------------------------------------------- //
 // Assistant
 // --------------------------------------------------------------------------- //
 

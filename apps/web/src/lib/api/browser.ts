@@ -1,7 +1,15 @@
 "use client";
 
 import { ApiError } from "./errors";
-import type { AssistantBriefing, GoalStatus, GoalWithStats, MetricsSummary, Page, TodayPayload } from "./types";
+import type {
+  AssistantBriefing,
+  GoalAnalysisDashboard,
+  GoalStatus,
+  GoalWithStats,
+  MetricsSummary,
+  Page,
+  TodayPayload,
+} from "./types";
 
 /**
  * Browser-side reads, all against our own same-origin `/api/bff/*` routes — never FastAPI
@@ -43,4 +51,8 @@ export function fetchBriefingFromBff(): Promise<AssistantBriefing> {
 export function fetchGoalsFromBff(params: { status?: GoalStatus } = {}): Promise<Page<GoalWithStats>> {
   const suffix = params.status ? `?status=${params.status}` : "";
   return bffGet<Page<GoalWithStats>>(`/api/bff/goals${suffix}`);
+}
+
+export function fetchGoalAnalysisFromBff(goalId: string): Promise<GoalAnalysisDashboard> {
+  return bffGet<GoalAnalysisDashboard>(`/api/bff/goal-analysis/${goalId}`);
 }

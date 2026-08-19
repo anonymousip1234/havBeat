@@ -7,4 +7,5 @@ export const queryKeys = {
   today: ["today"] as const,
   metricsSummary: ["metrics", "summary"] as const,
   aiBriefing: ["ai", "briefing"] as const,
+  goalAnalysis: (goalId: string) => ["goals", goalId, "analysis"] as const,
 };
