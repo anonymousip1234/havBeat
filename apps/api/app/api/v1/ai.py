@@ -8,6 +8,7 @@ from the model, and it is the only path by which an AI-suggested change is ever 
 from __future__ import annotations
 
 import uuid
+from datetime import date
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, status
@@ -17,6 +18,7 @@ from app.api.deps import CurrentUser, DbSession, Pagination
 from app.core.pagination import PageResponse
 from app.models.enums import ProposalStatus
 from app.schemas.ai import (
+    AIInsightRead,
     ConversationCreate,
     ConversationRead,
     MessageCreate,
@@ -25,6 +27,7 @@ from app.schemas.ai import (
     ProposalConfirmResponse,
     ProposalRead,
     ToolCallTrace,
+    WeeklySummaryResponse,
 )
 from app.schemas.common import ErrorResponse
 
@@ -139,6 +142,69 @@ async def post_message(
             ToolCallTrace(tool_name=call.name, ok=call.ok) for call in result.tool_invocations
         ],
         proposals=[ProposalRead.model_validate(item) for item in proposals],
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Weekly Intelligence -> AI narration (Phase I/J)
+# --------------------------------------------------------------------------- #
+
+
+@router.post(
+    "/goals/{goal_id}/weekly-summary",
+    response_model=WeeklySummaryResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Generate this week's AI narrative for a goal",
+)
+async def generate_weekly_summary(
+    goal_id: uuid.UUID,
+    user: CurrentUser,
+    service: AssistantDep,
+    week_start: Annotated[
+        date | None,
+        Query(description="Monday of a specific past ISO week. Omit for the current week."),
+    ] = None,
+) -> WeeklySummaryResponse:
+    """A natural-language weekly retrospective, grounded entirely in deterministic
+    evidence (`app.services.intelligence_service.WeeklyIntelligenceService`).
+
+    The model interprets; it never calculates. Every fact in the response came from a
+    tool call over your own data, and every interpretation cites at least one of those
+    facts. Regenerating for the same week replaces nothing — each call stores a new
+    `AIInsight` row, so past narratives remain readable even after the underlying data
+    changes.
+
+    Returns 404 if the goal is not yours, 503 if the assistant could not produce a safe,
+    valid answer (nothing is stored in that case).
+    """
+    insight, result = await service.weekly_summary(user, goal_id=goal_id, week_start=week_start)
+    return WeeklySummaryResponse(
+        insight=AIInsightRead.model_validate(insight),
+        tool_calls=[
+            ToolCallTrace(tool_name=call.name, ok=call.ok) for call in result.tool_invocations
+        ],
+    )
+
+
+@router.get(
+    "/insights",
+    response_model=PageResponse[AIInsightRead],
+    summary="List your AI-generated narratives",
+)
+async def list_ai_insights(
+    user: CurrentUser,
+    service: AssistantDep,
+    params: Pagination,
+    goal_id: Annotated[uuid.UUID | None, Query(description="Filter by goal.")] = None,
+) -> PageResponse[AIInsightRead]:
+    """Previously generated weekly narratives, most recent period first.
+
+    Kept separate from `GET /insights` (the deterministic, rule-based insights) so
+    model-authored narrative is never confused with computed truth.
+    """
+    items, total = await service.list_insights(user.id, params=params, goal_id=goal_id)
+    return PageResponse[AIInsightRead].build(
+        [AIInsightRead.model_validate(item) for item in items], total=total, params=params
     )
 
 

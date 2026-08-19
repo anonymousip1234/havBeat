@@ -31,6 +31,14 @@ class WeeklyMetric(Base, UUIDPrimaryKeyMixin):
 
     Same versioning invariant as :class:`~app.models.daily_metric.DailyMetric`:
     ``UNIQUE(goal_id, week_start_date, scoring_algorithm_version)``.
+
+    ``eligible_action_count`` through ``net_action_score`` are an **additive** extension
+    (METRICS CONTRACT §7-8): the *sum* of the corresponding :class:`DailyMetric` counts
+    across the week's days-with-data, and a **sum-based** completion rate — deliberately
+    not the mean of the daily ``completion_rate`` values, per the contract's explicit
+    "sum(completed)/sum(eligible), not average(daily %)" rule. Nullable for the same
+    reason as on ``DailyMetric``: a week whose underlying days have not yet been
+    backfilled with the new daily fields has nothing to sum yet.
     """
 
     __tablename__ = "weekly_metrics"
@@ -43,6 +51,28 @@ class WeeklyMetric(Base, UUIDPrimaryKeyMixin):
         ),
         CheckConstraint("score >= 0 AND score <= 1", name="score_range"),
         CheckConstraint("days_with_data > 0", name="days_with_data_positive"),
+        CheckConstraint(
+            "eligible_action_count IS NULL OR eligible_action_count > 0",
+            name="eligible_action_count_positive",
+        ),
+        CheckConstraint("missed_action_count >= 0", name="missed_action_count_non_negative"),
+        CheckConstraint("partial_action_count >= 0", name="partial_action_count_non_negative"),
+        CheckConstraint(
+            "completion_rate IS NULL OR (completion_rate >= 0 AND completion_rate <= 1)",
+            name="completion_rate_range",
+        ),
+        # NULL-safe, same reasoning as DailyMetric.action_count_partition.
+        CheckConstraint(
+            "completed_action_count + missed_action_count + partial_action_count "
+            "= eligible_action_count",
+            name="action_count_partition",
+        ),
+        CheckConstraint(
+            "net_action_score IS NULL OR "
+            "(net_action_score >= -eligible_action_count "
+            "AND net_action_score <= eligible_action_count)",
+            name="net_action_score_range",
+        ),
         Index(
             "ix_weekly_metrics_user_id_week_start_date_version",
             "user_id",
@@ -75,6 +105,17 @@ class WeeklyMetric(Base, UUIDPrimaryKeyMixin):
     days_elapsed: Mapped[int] = mapped_column(Integer, nullable=False)
     #: Days scoring a perfect 1.0.
     perfect_days: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+    #: Sum of the week's daily `eligible_action_count`. NULL until every contributing day
+    #: has the new daily fields (see class docstring).
+    eligible_action_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    completed_action_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    missed_action_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    partial_action_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    #: sum(completion credit) / sum(eligible), unweighted. See class docstring.
+    completion_rate: Mapped[Decimal | None] = mapped_column(Numeric(6, 4), nullable=True)
+    #: Σ of the week's `daily_action_score` values.
+    net_action_score: Mapped[Decimal | None] = mapped_column(Numeric(8, 4), nullable=True)
 
     scoring_algorithm_version: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
 

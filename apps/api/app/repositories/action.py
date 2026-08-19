@@ -80,3 +80,29 @@ class ActionRepository(ScopedRepository[Action]):
         )
         result = await self.session.execute(stmt)
         return list(result.scalars().all())
+
+    async def list_potentially_eligible_in_range(
+        self, goal_id: uuid.UUID, user_id: uuid.UUID, start: date, end: date
+    ) -> list[Action]:
+        """Actions that *might* be eligible on any day in ``[start, end]``.
+
+        The range analogue of :meth:`list_potentially_eligible`: same coarse-filter,
+        authoritative-decision-stays-in-`is_eligible` contract, just with an interval
+        overlap test (``action.start_date <= end AND (action.end_date IS NULL OR
+        action.end_date >= start)``) instead of a single-day one. Used for per-period
+        (weekly, monthly, ...) action-level rollups, where the caller needs every
+        action that could have contributed *any* eligible day in the window, then
+        resolves day-by-day eligibility itself.
+        """
+        stmt = (
+            select(Action)
+            .where(
+                Action.user_id == user_id,
+                Action.goal_id == goal_id,
+                Action.start_date <= end,
+                or_(Action.end_date.is_(None), Action.end_date >= start),
+            )
+            .order_by(Action.created_at.asc())
+        )
+        result = await self.session.execute(stmt)
+        return list(result.scalars().all())

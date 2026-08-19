@@ -224,6 +224,13 @@ async def test_cannot_read_another_users_weekly_metrics(
     assert response.status_code == 404
 
 
+async def test_cannot_read_another_users_dashboard(
+    attacker_client: AsyncClient, victim_data: Owned
+) -> None:
+    response = await attacker_client.get(f"/api/v1/goals/{victim_data.goal_id}/dashboard")
+    assert response.status_code == 404
+
+
 # --------------------------------------------------------------------------- #
 # Write access
 # --------------------------------------------------------------------------- #

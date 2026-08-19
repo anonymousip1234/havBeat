@@ -14,12 +14,14 @@ from fastapi import APIRouter, Depends, Query
 
 from app.api.deps import CurrentUser, DbSession, OwnedGoal
 from app.schemas.common import ErrorResponse
+from app.schemas.dashboard import GoalAnalysisDashboard
 from app.schemas.metric import (
     DailyMetricRead,
     MetricsSummary,
     MetricVersionRead,
     WeeklyMetricRead,
 )
+from app.services.dashboard_service import DashboardService
 from app.services.metrics_service import MetricsService
 from app.services.scoring_service import current_local_date, resolve_timezone
 
@@ -37,7 +39,12 @@ def get_metrics_service(session: DbSession) -> MetricsService:
     return MetricsService(session)
 
 
+def get_dashboard_service(session: DbSession) -> DashboardService:
+    return DashboardService(session)
+
+
 ServiceDep = Annotated[MetricsService, Depends(get_metrics_service)]
+DashboardServiceDep = Annotated[DashboardService, Depends(get_dashboard_service)]
 
 VersionQuery = Annotated[
     str | None,
@@ -150,3 +157,25 @@ async def list_versions(user: CurrentUser, service: ServiceDep) -> list[MetricVe
     """Every registered scoring version, so a client can offer historical comparisons."""
     rows = await service.versions.list_all()
     return [MetricVersionRead.model_validate(row) for row in rows]
+
+
+@router.get(
+    "/goals/{goal_id}/dashboard",
+    response_model=GoalAnalysisDashboard,
+    summary="Goal Analysis dashboard",
+)
+async def goal_dashboard(
+    goal: OwnedGoal,
+    user: CurrentUser,
+    service: DashboardServiceDep,
+    version: VersionQuery = None,
+) -> GoalAnalysisDashboard:
+    """Today / this week / this month / actions / trend, for one goal.
+
+    Every figure here is deterministic — the same `daily_metrics` / `weekly_metrics`
+    engine every other endpoint on this router reads from, just composed into the five
+    questions the dashboard answers. There is no AI-generated content in this response.
+    """
+    return await service.goal_analysis(
+        goal=goal, user_id=user.id, timezone_name=user.timezone, version=version
+    )

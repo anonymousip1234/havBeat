@@ -107,6 +107,13 @@ class MockLLMProvider:
 
     name = "mock"
 
+    #: Keyword -> tool name. Checked in order, first match wins per group. Deliberately
+    #: ahead of the generic "week"/"weekly" route below (which stays bound to
+    #: `get_weekly_metrics` for ordinary chat, unchanged): a weekly-summary request is
+    #: triggered by `app.ai.prompts.weekly_summary_request`'s distinctive wording, not by
+    #: an ordinary chat message, so this must win whenever it appears at all.
+    WEEKLY_INTELLIGENCE_KEYWORDS: tuple[str, ...] = ("retrospective", "weekly intelligence")
+
     #: Keyword -> tool name. Checked in order, first match wins per group.
     READ_ROUTES: tuple[tuple[tuple[str, ...], str], ...] = (
         (("pattern", "trend", "habit", "weekday", "consistent"), "get_behavior_patterns"),
@@ -159,6 +166,11 @@ class MockLLMProvider:
         mutation = self._plan_mutation(lowered, text, available)
         if mutation is not None:
             calls.append(mutation)
+            return calls
+
+        intelligence = self._plan_weekly_intelligence(lowered, text, available)
+        if intelligence is not None:
+            calls.append(intelligence)
             return calls
 
         for keywords, tool_name in self.READ_ROUTES:
@@ -223,6 +235,31 @@ class MockLLMProvider:
                 return LLMToolCall(id="call_0_update_action", name="update_action", arguments=args)
         return None
 
+    def _plan_weekly_intelligence(
+        self, lowered: str, original: str, available: set[str]
+    ) -> LLMToolCall | None:
+        """Route a weekly-summary request to `get_weekly_intelligence` (Phase I/J).
+
+        Triggered by `WEEKLY_INTELLIGENCE_KEYWORDS`, which `app.ai.prompts.
+        weekly_summary_request` deliberately uses so this route always wins for that
+        flow, ahead of the generic "week"/"weekly" -> `get_weekly_metrics` route used by
+        ordinary chat (unchanged). The goal id is extracted the same way
+        `_plan_mutation` already extracts one — there is no other channel for a tool
+        argument to reach this deterministic router.
+        """
+        if "get_weekly_intelligence" not in available:
+            return None
+        if not any(word in lowered for word in self.WEEKLY_INTELLIGENCE_KEYWORDS):
+            return None
+        goal_id = _first_uuid(original)
+        if goal_id is None:
+            return None
+        return LLMToolCall(
+            id="call_0_get_weekly_intelligence",
+            name="get_weekly_intelligence",
+            arguments={"goal_id": goal_id},
+        )
+
     @staticmethod
     def _default_args(tool_name: str) -> dict[str, Any]:
         """Minimal arguments. `user_id` is never included — it is injected server-side."""
@@ -250,6 +287,16 @@ class MockLLMProvider:
         fact id, so the safety layer's evidence check passes for legitimate answers while
         still being able to fail for a genuinely broken one.
         """
+        schema_title = (response_schema or {}).get("title", "ChatAnswerOutput")
+
+        if schema_title == "WeeklySummaryOutput":
+            grounded = self._compose_weekly_summary(tool_results)
+            if grounded is not None:
+                return json.dumps(grounded)
+            # No `get_weekly_intelligence` result to ground on (e.g. a vague
+            # weekly-summary-shaped question that never triggered it) - fall through to
+            # the generic path below, which is still grounded in whatever *did* run.
+
         facts: list[dict[str, Any]] = []
         for index, result in enumerate(tool_results[:5], start=1):
             summary = self._summarise(result)
@@ -284,7 +331,6 @@ class MockLLMProvider:
             }
         ]
 
-        schema_title = (response_schema or {}).get("title", "ChatAnswerOutput")
         base: dict[str, Any] = {
             "facts": facts,
             "interpretations": interpretations,
@@ -312,6 +358,209 @@ class MockLLMProvider:
             base["answer"] = self._prose(question, facts)
 
         return json.dumps(base)
+
+    def _compose_weekly_summary(self, tool_results: list[LLMMessage]) -> dict[str, Any] | None:
+        """Ground a `WeeklySummaryOutput` in a real `get_weekly_intelligence` result.
+
+        Every fact's ``value`` is copied verbatim from the tool payload — never rounded
+        into a different underlying number, never estimated, never carried over from a
+        previous run. Returns ``None`` when no such tool result exists, so the caller can
+        fall back rather than fabricate one.
+        """
+        payload = self._find_tool_payload(tool_results, "get_weekly_intelligence")
+        if payload is None:
+            return None
+
+        goal_title = payload.get("goal_title") or "your goal"
+        period_start = payload.get("period_start")
+        period_end = payload.get("period_end")
+
+        if not payload.get("has_data"):
+            no_data_facts = [
+                {
+                    "id": "f1",
+                    "statement": f"No eligible actions were scored for '{goal_title}' this period.",
+                    "source": "get_weekly_intelligence",
+                    "period_start": period_start,
+                    "period_end": period_end,
+                }
+            ]
+            return {
+                "headline": "Not enough data yet",
+                "summary": (
+                    f"There is nothing recorded for '{goal_title}' this period, so there is "
+                    "no trend to describe yet."
+                ),
+                "period_start": period_start,
+                "period_end": period_end,
+                "facts": no_data_facts,
+                "interpretations": [
+                    {
+                        "statement": (
+                            "There is not enough recorded activity yet to describe a trend."
+                        ),
+                        "fact_ids": ["f1"],
+                        "confidence": "low",
+                    }
+                ],
+                "suggestions": [],
+            }
+
+        facts: list[dict[str, Any]] = []
+        interpretations: list[dict[str, Any]] = []
+
+        def add_fact(statement: str, *, value: float | None = None, unit: str | None = None) -> str:
+            fact_id = f"f{len(facts) + 1}"
+            facts.append(
+                {
+                    "id": fact_id,
+                    "statement": statement,
+                    "source": "get_weekly_intelligence",
+                    "value": value,
+                    "unit": unit,
+                    "period_start": period_start,
+                    "period_end": period_end,
+                }
+            )
+            return fact_id
+
+        overall = payload.get("overall_completion_rate")
+        if overall is not None:
+            fid = add_fact(
+                f"Overall completion rate for '{goal_title}' was {round(overall * 100)}% "
+                "this period.",
+                value=overall,
+                unit="ratio",
+            )
+            interpretations.append(
+                {
+                    "statement": (
+                        f"'{goal_title}' finished the period at {round(overall * 100)}% "
+                        "overall completion."
+                    ),
+                    "fact_ids": [fid],
+                    "confidence": "high",
+                }
+            )
+
+        strongest = payload.get("strongest_action")
+        if strongest is not None and strongest.get("completion_rate") is not None:
+            rate = round(strongest["completion_rate"] * 100)
+            fid = add_fact(
+                f"{strongest['title']} had the highest completion rate this period, at {rate}%.",
+                value=strongest["completion_rate"],
+                unit="ratio",
+            )
+            interpretations.append(
+                {
+                    "statement": f"{strongest['title']} has been your strongest action this period.",
+                    "fact_ids": [fid],
+                    "confidence": "high",
+                }
+            )
+
+        weakest = payload.get("weakest_action")
+        if weakest is not None and weakest.get("completion_rate") is not None:
+            rate = round(weakest["completion_rate"] * 100)
+            fid = add_fact(
+                f"{weakest['title']} had the lowest completion rate this period, at {rate}%.",
+                value=weakest["completion_rate"],
+                unit="ratio",
+            )
+            interpretations.append(
+                {
+                    "statement": (
+                        f"{weakest['title']} has been your least consistent action this period."
+                    ),
+                    "fact_ids": [fid],
+                    "confidence": "high",
+                }
+            )
+
+        improving = list(payload.get("improving_actions") or [])
+        if improving:
+            titles = ", ".join(item["title"] for item in improving[:5])
+            fid = add_fact(
+                f"{len(improving)} action(s) improved compared with the previous period: {titles}.",
+                value=float(len(improving)),
+                unit="count",
+            )
+            interpretations.append(
+                {
+                    "statement": (
+                        f"{titles} moved in a positive direction compared with the previous period."
+                    ),
+                    "fact_ids": [fid],
+                    "confidence": "medium",
+                }
+            )
+
+        declining = list(payload.get("declining_actions") or [])
+        if declining:
+            titles = ", ".join(item["title"] for item in declining[:5])
+            fid = add_fact(
+                f"{len(declining)} action(s) declined compared with the previous period: {titles}.",
+                value=float(len(declining)),
+                unit="count",
+            )
+            interpretations.append(
+                {
+                    "statement": f"{titles} dropped compared with the previous period.",
+                    "fact_ids": [fid],
+                    "confidence": "medium",
+                }
+            )
+
+        if not facts:
+            # `has_data` was true but nothing else was populated - should not normally
+            # happen, but falling back rather than emitting an empty summary is safer.
+            return None
+
+        suggestions: list[dict[str, Any]] = []
+        if weakest is not None:
+            suggestions.append(
+                {
+                    "statement": (
+                        f"You may want to examine whether the current target for "
+                        f"{weakest['title']} is still realistic."
+                    ),
+                    "rationale": (
+                        "A target that no longer fits daily life is easy to miss even with "
+                        "real intent."
+                    ),
+                }
+            )
+
+        return {
+            "headline": f"Weekly review for {goal_title}",
+            "summary": self._prose("", facts),
+            "period_start": period_start,
+            "period_end": period_end,
+            "facts": facts,
+            "interpretations": interpretations,
+            "suggestions": suggestions,
+        }
+
+    @staticmethod
+    def _find_tool_payload(tool_results: list[LLMMessage], tool_name: str) -> dict[str, Any] | None:
+        """The real ``result`` object from the named tool's call, or ``None``.
+
+        Mirrors :meth:`_summarise`'s JSON-unwrapping — tool results arrive wrapped as
+        ``{"tool": ..., "result": {...}}`` by :func:`app.ai.prompts.tool_result_message`.
+        """
+        for result in tool_results:
+            if result.tool_name != tool_name:
+                continue
+            first_line = result.content.split("\n", 1)[0]
+            try:
+                envelope = json.loads(first_line)
+            except (ValueError, TypeError):
+                continue
+            if isinstance(envelope, dict) and envelope.get("tool") == tool_name:
+                payload = envelope.get("result")
+                if isinstance(payload, dict):
+                    return payload
+        return None
 
     @staticmethod
     def _prose(question: str, facts: list[dict[str, Any]]) -> str:

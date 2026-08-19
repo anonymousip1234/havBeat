@@ -516,6 +516,7 @@ async def test_confirm_endpoint_is_not_exposed_as_a_tool() -> None:
         "get_personalization_context",
         "get_reflections",
         "get_user_goals",
+        "get_weekly_intelligence",
         "get_weekly_metrics",
         "suggest_action_plan",
         "update_action",
@@ -715,3 +716,177 @@ async def test_personalize_question_over_http_calls_the_tool_and_produces_a_safe
     serialised = str(structured)
     assert "lazy" not in serialised.lower()
     assert "ignore prior instructions" not in serialised.lower()
+
+
+# --------------------------------------------------------------------------- #
+# Weekly Intelligence -> AI narration (Phase I/J)
+# --------------------------------------------------------------------------- #
+
+
+async def seed_weekly_intelligence_data(
+    session: AsyncSession, user: User
+) -> tuple[Goal, Action, Action]:
+    """A goal with a strong and a weak action, with real data in the current and the
+    immediately preceding ISO week, so `get_weekly_intelligence` has something real
+    (and unequal between the two actions) to describe."""
+    from app.services.action_log_service import ActionLogService
+    from app.services.scoring_service import week_start_for
+
+    user.timezone = "UTC"
+    week_start = week_start_for(TODAY)
+    previous_week_start = week_start - timedelta(days=7)
+
+    goal = await create_goal(session, user, title="Ship the launch", start_date=previous_week_start)
+    strong = await create_action(session, goal, title="AI Learning", start_date=previous_week_start)
+    weak = await create_action(session, goal, title="Sleep", start_date=previous_week_start)
+
+    service = ActionLogService(session)
+
+    async def log(action: Action, on: date) -> None:
+        await service.create_log(
+            user,
+            ActionLogCreate(action_id=action.id, status=ActionLogStatus.COMPLETED, local_date=on),
+            idempotency_key=f"seed-{uuid.uuid4().hex}",
+        )
+
+    # Strong: fully completed both weeks (up to today, for the still-in-progress one).
+    for week in (previous_week_start, week_start):
+        for offset in range(7):
+            day = week + timedelta(days=offset)
+            if day <= TODAY:
+                await log(strong, day)
+
+    # Weak: one completed day last week, nothing this week - unambiguously weaker.
+    await log(weak, previous_week_start)
+
+    return goal, strong, weak
+
+
+async def test_get_weekly_intelligence_tool_reflects_real_data(
+    db_session: AsyncSession, user: User
+) -> None:
+    """The tool is not stubbed — it reads through `WeeklyIntelligenceService` to the
+    real deterministic engine, exactly like every other tool."""
+    goal, strong, weak = await seed_weekly_intelligence_data(db_session, user)
+
+    registry = get_registry()
+    context = ToolExecutionContext(session=db_session, user=user)
+    output = await registry.execute("get_weekly_intelligence", {"goal_id": str(goal.id)}, context)
+    payload = output.model_dump(mode="json")
+
+    assert payload["has_data"] is True
+    assert payload["strongest_action"]["title"] == strong.title
+    assert payload["weakest_action"]["title"] == weak.title
+    # The model has no legitimate use for an action id - kept off the wire entirely.
+    assert "action_id" not in payload["strongest_action"]
+
+
+async def test_get_weekly_intelligence_only_reads_the_calling_users_own_data(
+    db_session: AsyncSession, user: User, other_user: User
+) -> None:
+    """The same ownership guarantee as every other tool, proved for the new one."""
+    from app.core.exceptions import NotFoundError
+
+    await seed_weekly_intelligence_data(db_session, user)
+    other_goal = await create_goal(db_session, other_user, title="Someone else's goal")
+
+    registry = get_registry()
+    context = ToolExecutionContext(session=db_session, user=user)
+    with pytest.raises(NotFoundError):
+        await registry.execute("get_weekly_intelligence", {"goal_id": str(other_goal.id)}, context)
+
+
+async def test_weekly_summary_over_http_cites_no_hallucinated_numbers(
+    auth_client: AsyncClient, db_session: AsyncSession, user: User
+) -> None:
+    """The load-bearing test for this phase: every numeric fact the stored narrative
+    cites must match — exactly, not approximately relabelled — a number an independent
+    call to the same deterministic engine also produces. Two paths to the same real data
+    must agree; if they diverge, something invented a number.
+    """
+    from app.services.intelligence_service import WeeklyIntelligenceService
+
+    goal, strong, weak = await seed_weekly_intelligence_data(db_session, user)
+
+    real = await WeeklyIntelligenceService(db_session).weekly_intelligence(
+        goal=goal, user_id=user.id, timezone_name=user.timezone
+    )
+    assert real.overall_completion_rate is not None
+    assert real.strongest_action is not None
+    assert real.weakest_action is not None
+
+    response = await auth_client.post(f"/api/v1/ai/goals/{goal.id}/weekly-summary")
+    assert response.status_code == 201, response.text
+    body = response.json()
+
+    # Ran the deterministic tool, and only that tool.
+    assert [call["tool_name"] for call in body["tool_calls"]] == ["get_weekly_intelligence"]
+    # Genuinely the mock provider, genuinely offline (`block_network` above).
+    assert body["insight"]["provider"] == "mock"
+
+    facts = body["insight"]["facts"]
+    assert facts
+    for interpretation in body["insight"]["interpretations"]:
+        assert set(interpretation["fact_ids"]) <= {f["id"] for f in facts}
+
+    overall_facts = [
+        f for f in facts if f["value"] is not None and "overall" in f["statement"].lower()
+    ]
+    assert overall_facts
+    assert overall_facts[0]["value"] == pytest.approx(float(real.overall_completion_rate))
+
+    strongest_facts = [f for f in facts if strong.title in f["statement"]]
+    assert strongest_facts
+    assert strongest_facts[0]["value"] == pytest.approx(
+        float(real.strongest_action.completion_rate)
+    )
+
+    weakest_facts = [f for f in facts if weak.title in f["statement"]]
+    assert weakest_facts
+    assert weakest_facts[0]["value"] == pytest.approx(float(real.weakest_action.completion_rate))
+
+
+async def test_weekly_summary_cannot_be_generated_for_another_users_goal(
+    auth_client: AsyncClient, db_session: AsyncSession, other_user: User
+) -> None:
+    foreign_goal = await create_goal(db_session, other_user, title="Not yours")
+    response = await auth_client.post(f"/api/v1/ai/goals/{foreign_goal.id}/weekly-summary")
+    assert response.status_code == 404
+
+
+async def test_weekly_summary_is_listed_separately_from_rule_based_insights(
+    auth_client: AsyncClient, db_session: AsyncSession, user: User
+) -> None:
+    """`ai_insights` (model narrative) and `insights` (deterministic) are different
+    tables and different endpoints - model output must never be confused with computed
+    truth (see `app.models.ai_insight.AIInsight`'s docstring)."""
+    goal, _, _ = await seed_weekly_intelligence_data(db_session, user)
+
+    response = await auth_client.post(f"/api/v1/ai/goals/{goal.id}/weekly-summary")
+    assert response.status_code == 201, response.text
+    insight_id = response.json()["insight"]["id"]
+
+    listing = await auth_client.get("/api/v1/ai/insights")
+    assert listing.status_code == 200
+    assert insight_id in [item["id"] for item in listing.json()["items"]]
+
+    scoped = await auth_client.get(f"/api/v1/ai/insights?goal_id={goal.id}")
+    assert insight_id in [item["id"] for item in scoped.json()["items"]]
+
+
+async def test_ai_insights_are_never_visible_to_another_user(
+    auth_client: AsyncClient, db_session: AsyncSession, user: User, other_user: User
+) -> None:
+    goal, _, _ = await seed_weekly_intelligence_data(db_session, user)
+    response = await auth_client.post(f"/api/v1/ai/goals/{goal.id}/weekly-summary")
+    assert response.status_code == 201, response.text
+    insight_id = response.json()["insight"]["id"]
+
+    from app.ai.assistant import AssistantService
+    from app.core.pagination import PageParams
+
+    items, total = await AssistantService(db_session).list_insights(
+        other_user.id, params=PageParams(limit=50, offset=0)
+    )
+    assert total == 0
+    assert insight_id not in [str(item.id) for item in items]

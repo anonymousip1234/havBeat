@@ -147,3 +147,10 @@ class AIInsightRepository(ScopedRepository[AIInsight]):
             stmt = stmt.limit(limit).offset(offset)
         result = await self.session.execute(stmt)
         return list(result.scalars().all())
+
+    async def count_for_user(self, user_id: uuid.UUID, *, goal_id: uuid.UUID | None = None) -> int:
+        stmt = select(func.count()).select_from(AIInsight).where(AIInsight.user_id == user_id)
+        if goal_id is not None:
+            stmt = stmt.where(AIInsight.goal_id == goal_id)
+        result = await self.session.execute(stmt)
+        return int(result.scalar_one())

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
 from pydantic import Field
@@ -98,3 +98,44 @@ class ProposalConfirmResponse(ORMSchema):
 
 # `MessageResponse` forward-references `ProposalRead`, which is defined below it.
 MessageResponse.model_rebuild()
+
+
+# --------------------------------------------------------------------------- #
+# AI-generated narrative insights (Phase I/J)
+# --------------------------------------------------------------------------- #
+
+
+class AIInsightRead(ORMSchema):
+    """A stored, model-generated narrative over one period — never confused with the
+    deterministic, rule-based `insights` table (see `app.models.ai_insight.AIInsight`).
+
+    `facts`/`interpretations`/`suggestions` are the same validated shapes
+    `app.ai.schemas.FactItem`/`InterpretationItem`/`SuggestionItem` produced, persisted
+    as plain JSON here rather than re-declared as typed nested models — this schema
+    lives outside `app/ai/`, which must never import from it (the AI layer is a
+    consumer of the domain, never the reverse).
+    """
+
+    id: uuid.UUID
+    user_id: uuid.UUID
+    goal_id: uuid.UUID | None
+    conversation_id: uuid.UUID | None
+    period_start: date
+    period_end: date
+    headline: str
+    summary: str
+    facts: list[dict[str, Any]]
+    interpretations: list[dict[str, Any]]
+    suggestions: list[dict[str, Any]]
+    provider: str
+    model: str | None
+    scoring_algorithm_version: str | None
+    created_at: datetime
+
+
+class WeeklySummaryResponse(Schema):
+    """Result of generating one weekly narrative: the stored insight plus which tools
+    actually ran, so the sourcing is visible the same way a chat turn's is."""
+
+    insight: AIInsightRead
+    tool_calls: list[ToolCallTrace] = Field(default_factory=list)

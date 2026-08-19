@@ -39,6 +39,7 @@ from app.services.action_log_service import ActionLogService
 from app.services.action_service import ActionService
 from app.services.goal_service import GoalService
 from app.services.insight_service import InsightService
+from app.services.intelligence_service import WeeklyIntelligenceService
 from app.services.metrics_service import MetricsService
 from app.services.onboarding_service import OnboardingService
 from app.services.reflection_service import ReflectionService
@@ -297,6 +298,171 @@ async def get_weekly_metrics(
                 perfect_days=row.perfect_days,
             )
             for row in rows
+        ],
+    )
+
+
+# --------------------------------------------------------------------------- #
+# get_weekly_intelligence
+# --------------------------------------------------------------------------- #
+
+
+class GetWeeklyIntelligenceInput(ToolInput):
+    goal_id: uuid.UUID
+    week_start: date | None = Field(
+        default=None,
+        description="Monday of a specific past ISO week. Omit for the user's current week.",
+    )
+
+
+class ActionEvidenceItem(ToolOutput):
+    """One action's deterministic evidence — METRICS CONTRACT §11-15 (Phase G), reshaped
+    for interpretation rather than calculation. `action_id` is deliberately omitted (the
+    model has no legitimate follow-up call that needs it), keeping the UUID leak guard's
+    allow-list minimal.
+    """
+
+    title: str
+    eligible_count: int
+    completed_count: int
+    missed_count: int
+    completion_rate: float | None
+    previous_completion_rate: float | None
+    net_score: float | None
+    delta_percentage_points: float | None
+    #: IMPROVING | DECLINING | STABLE | INSUFFICIENT_DATA — already decided
+    #: deterministically (Phase G). The model interprets this; it does not assign it.
+    classification: str
+
+
+class WeeklyTrendItem(ToolOutput):
+    current_rate: float | None
+    previous_rate: float | None
+    delta_percentage_points: float | None
+    classification: str
+
+
+class GetWeeklyIntelligenceOutput(ToolOutput):
+    """The full deterministic weekly evidence bundle for one goal (Phase I), exposed to
+    the model to interpret — never to recalculate. Every number here already exists;
+    the model's job is to describe it in words, cite it, and never invent a figure this
+    payload does not contain.
+    """
+
+    goal_title: str
+    period_start: date
+    period_end: date
+    scoring_algorithm_version: str
+    has_data: bool
+    overall_completion_rate: float | None
+    net_action_score: float | None
+    eligible_action_count: int | None
+    completed_action_count: int | None
+    missed_action_count: int | None
+    trend: WeeklyTrendItem
+    strongest_action: ActionEvidenceItem | None
+    weakest_action: ActionEvidenceItem | None
+    improving_actions: list[ActionEvidenceItem]
+    declining_actions: list[ActionEvidenceItem]
+    stable_actions: list[ActionEvidenceItem]
+    insufficient_data_actions: list[ActionEvidenceItem]
+
+
+def _evidence_item(evidence: Any) -> ActionEvidenceItem:
+    return ActionEvidenceItem(
+        title=evidence.title,
+        eligible_count=evidence.eligible_count,
+        completed_count=evidence.completed_count,
+        missed_count=evidence.missed_count,
+        completion_rate=float(evidence.completion_rate)
+        if evidence.completion_rate is not None
+        else None,
+        previous_completion_rate=(
+            float(evidence.previous_completion_rate)
+            if evidence.previous_completion_rate is not None
+            else None
+        ),
+        net_score=float(evidence.net_score) if evidence.net_score is not None else None,
+        delta_percentage_points=(
+            float(evidence.delta_percentage_points)
+            if evidence.delta_percentage_points is not None
+            else None
+        ),
+        classification=evidence.classification,
+    )
+
+
+async def get_weekly_intelligence(
+    context: ToolExecutionContext, payload: GetWeeklyIntelligenceInput
+) -> GetWeeklyIntelligenceOutput:
+    """Deterministic weekly evidence for one goal (Phase I): overall achievement, net
+    action score, the immediately preceding week's comparison, deterministically-ranked
+    strongest/weakest action, and every action's own trend classification.
+
+    This is the "Evidence" step of ``Action Logs -> Deterministic Metrics -> Evidence ->
+    AI -> Natural Language Insight``. Nothing in this payload was produced by a model;
+    the model calling this tool must ground everything it says afterward in these exact
+    figures and must not invent, adjust, or extrapolate any of them.
+    """
+    goal = await GoalService(context.session).get_goal(payload.goal_id, context.user_id)
+    intelligence = await WeeklyIntelligenceService(context.session).weekly_intelligence(
+        goal=goal,
+        user_id=context.user_id,
+        timezone_name=context.timezone_name,
+        week_start=payload.week_start,
+    )
+    return GetWeeklyIntelligenceOutput(
+        goal_title=intelligence.goal_title,
+        period_start=intelligence.period_start,
+        period_end=intelligence.period_end,
+        scoring_algorithm_version=intelligence.scoring_algorithm_version,
+        has_data=intelligence.has_data,
+        overall_completion_rate=(
+            float(intelligence.overall_completion_rate)
+            if intelligence.overall_completion_rate is not None
+            else None
+        ),
+        net_action_score=(
+            float(intelligence.net_action_score)
+            if intelligence.net_action_score is not None
+            else None
+        ),
+        eligible_action_count=intelligence.eligible_action_count,
+        completed_action_count=intelligence.completed_action_count,
+        missed_action_count=intelligence.missed_action_count,
+        trend=WeeklyTrendItem(
+            current_rate=(
+                float(intelligence.trend.current_rate)
+                if intelligence.trend.current_rate is not None
+                else None
+            ),
+            previous_rate=(
+                float(intelligence.trend.previous_rate)
+                if intelligence.trend.previous_rate is not None
+                else None
+            ),
+            delta_percentage_points=(
+                float(intelligence.trend.delta_percentage_points)
+                if intelligence.trend.delta_percentage_points is not None
+                else None
+            ),
+            classification=intelligence.trend.classification,
+        ),
+        strongest_action=(
+            _evidence_item(intelligence.strongest_action)
+            if intelligence.strongest_action is not None
+            else None
+        ),
+        weakest_action=(
+            _evidence_item(intelligence.weakest_action)
+            if intelligence.weakest_action is not None
+            else None
+        ),
+        improving_actions=[_evidence_item(item) for item in intelligence.improving_actions],
+        declining_actions=[_evidence_item(item) for item in intelligence.declining_actions],
+        stable_actions=[_evidence_item(item) for item in intelligence.stable_actions],
+        insufficient_data_actions=[
+            _evidence_item(item) for item in intelligence.insufficient_data_actions
         ],
     )
 
@@ -593,6 +759,20 @@ READ_TOOLS: tuple[ToolDefinition, ...] = (
         input_model=GetMonthlyMetricsInput,
         output_model=GetMonthlyMetricsOutput,
         handler=get_monthly_metrics,  # type: ignore[arg-type]
+    ),
+    ToolDefinition(
+        name="get_weekly_intelligence",
+        description=(
+            "Deterministic weekly evidence for one goal: overall achievement, net action "
+            "score, the comparison against the immediately preceding week, the "
+            "deterministically-ranked strongest and weakest action, and every action's own "
+            "trend classification (IMPROVING/DECLINING/STABLE/INSUFFICIENT_DATA). Call this "
+            "before writing any weekly retrospective or summary - every figure you state "
+            "afterward must come from this tool's output, never be calculated or guessed."
+        ),
+        input_model=GetWeeklyIntelligenceInput,
+        output_model=GetWeeklyIntelligenceOutput,
+        handler=get_weekly_intelligence,  # type: ignore[arg-type]
     ),
     ToolDefinition(
         name="get_reflections",

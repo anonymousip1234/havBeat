@@ -13,6 +13,7 @@ message cannot close the block early and escape into instruction context.
 from __future__ import annotations
 
 import json
+import uuid
 from datetime import date
 from typing import Any
 
@@ -146,6 +147,23 @@ def weekly_summary_context(
         f"Produce a retrospective for {period_start.isoformat()} to {period_end.isoformat()} "
         f"in the user's timezone ({timezone_name}). Retrieve the metrics with your tools "
         "first. If a period has no data, say so rather than filling the gap."
+    )
+
+
+def weekly_summary_request(goal_id: uuid.UUID) -> str:
+    """The user-role trigger for one weekly-summary run (Phase I/J).
+
+    This is system-generated text, not something the user typed — it exists only to
+    give the model (and, deterministically, the mock provider — see
+    `MockLLMProvider.WEEKLY_INTELLIGENCE_KEYWORDS`) a concrete goal id to call
+    `get_weekly_intelligence` with, the same way an ordinary chat turn's own wording is
+    the only channel a mutation tool call gets its arguments from. Not wrapped in
+    `<user_text>`: that delimiter is reserved for actual user-authored prose, and this
+    string contains none.
+    """
+    return (
+        f"Produce this period's deterministic weekly retrospective for goal_id {goal_id}. "
+        "Call get_weekly_intelligence first and ground every fact in what it returns."
     )
 
 

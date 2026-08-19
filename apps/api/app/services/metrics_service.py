@@ -23,7 +23,23 @@ from app.repositories.metric import (
     WeeklyMetricRepository,
 )
 from app.schemas.metric import GoalSummary, MetricsSummary
-from app.services.scoring_service import current_streak, week_start_for
+from app.services.scoring_service import (
+    MonthlyMetrics,
+    TrendResult,
+    WeeklyActionMetrics,
+    calendar_month_bounds,
+    compute_period_action_metrics,
+    compute_trend,
+    current_local_date,
+    current_streak,
+    daily_result_from_row,
+    dates_in_range,
+    goal_period_bounds,
+    resolve_timezone,
+    week_start_for,
+    weekly_action_metrics_from_row,
+    weeks_in_range,
+)
 
 #: Cap on how wide a single metrics query may be, to keep responses bounded.
 MAX_RANGE_DAYS = 366
@@ -94,6 +110,166 @@ class MetricsService:
             goal_id, week_start_for(start), end, resolved, user_id
         )
         return list(rows), resolved
+
+    async def weekly_trend(
+        self,
+        *,
+        goal_id: uuid.UUID,
+        user_id: uuid.UUID,
+        week_start: date,
+        version: str | None = None,
+    ) -> TrendResult:
+        """Compare one ISO week's completion rate against the immediately preceding
+        week — METRICS CONTRACT §12, §18-20 ("previous comparable period" for a week is
+        the 7 local days immediately before its Monday).
+
+        Reads two already-persisted `WeeklyMetric` rows; nothing is computed here beyond
+        the percentage-point comparison itself. A week with no row at all (nothing was
+        eligible, or the row predates the new fields and has not been backfilled — see
+        `WeeklyMetric`'s docstring) reads as `None`, which `compute_trend` treats as
+        undefined rather than a fabricated 0%.
+        """
+        resolved = await self.resolve_version(version)
+        previous_start = week_start_for(week_start) - timedelta(days=7)
+
+        current = await self.weekly.get_for_goal_week(goal_id, week_start, resolved, user_id)
+        previous = await self.weekly.get_for_goal_week(goal_id, previous_start, resolved, user_id)
+
+        current_rate = (
+            Decimal(current.completion_rate)
+            if current is not None and current.completion_rate is not None
+            else None
+        )
+        previous_rate = (
+            Decimal(previous.completion_rate)
+            if previous is not None and previous.completion_rate is not None
+            else None
+        )
+        return compute_trend(current_rate, previous_rate)
+
+    # ------------------------------------------------------------------ #
+    # Monthly / period reporting — METRICS CONTRACT §9-10, Phase F
+    # ------------------------------------------------------------------ #
+
+    async def monthly_report(
+        self,
+        *,
+        goal_id: uuid.UUID,
+        user_id: uuid.UUID,
+        period_start: date,
+        period_end: date,
+        period_kind: str,
+        timezone_name: str,
+        version: str | None = None,
+    ) -> MonthlyMetrics:
+        """The shared engine behind calendar-month and goal-period reporting.
+
+        ``period_kind`` must be exactly ``"calendar_month"`` or ``"goal_period"``,
+        supplied by the caller — :meth:`calendar_month_report`/:meth:`goal_period_report`
+        build the two respective windows. This method never infers or mixes the two: it
+        only ever aggregates whatever ``[period_start, period_end]`` it is given, labelled
+        with whatever ``period_kind`` it is given.
+
+        `totals` is computed fresh from `DailyMetric` rows for exactly `[period_start,
+        period_end]` — day-precise, so it is correct regardless of month length (28-31
+        days) and naturally reflects goals/actions created mid-period, deactivated
+        actions, and not-yet-elapsed ("incomplete") periods, because each of those is
+        already correctly reflected in the daily rows it sums (see `DailyMetric` /
+        `compute_daily_score`) — no new eligibility logic is needed here. ``timezone_name``
+        is used only to compute the real "today" cutoff (never to shift the period's own
+        boundaries, which the caller already resolved) — a defensive guard against ever
+        including a same-named-but-future date, on top of the fact that `recompute_daily`
+        never writes one in the first place.
+
+        `weekly_breakdown` instead reads already-persisted `WeeklyMetric` rows for every
+        ISO week whose Monday falls in the period — see `MonthlyMetrics`'s docstring for
+        why that is week-precise rather than clipped to the period like `totals`.
+        """
+        if period_kind not in ("calendar_month", "goal_period"):
+            raise ValidationError(
+                f"period_kind must be 'calendar_month' or 'goal_period', got {period_kind!r}."
+            )
+        self.validate_range(period_start, period_end)
+        resolved = await self.resolve_version(version)
+        today_local = current_local_date(resolve_timezone(timezone_name))
+
+        daily_rows = await self.daily.list_for_goal_range(
+            goal_id, period_start, period_end, resolved, user_id
+        )
+        daily_results = {
+            row.metric_date: parsed
+            for row in daily_rows
+            if (parsed := daily_result_from_row(row)) is not None
+        }
+        totals = compute_period_action_metrics(
+            daily_results, dates_in_range(period_start, period_end), today_local
+        )
+
+        weekly_breakdown: list[tuple[date, WeeklyActionMetrics | None]] = []
+        for week_start in weeks_in_range(period_start, period_end):
+            row = await self.weekly.get_for_goal_week(goal_id, week_start, resolved, user_id)
+            weekly_breakdown.append(
+                (week_start, weekly_action_metrics_from_row(row) if row is not None else None)
+            )
+
+        return MonthlyMetrics(
+            period_kind=period_kind,
+            period_start=period_start,
+            period_end=period_end,
+            totals=totals,
+            weekly_breakdown=weekly_breakdown,
+        )
+
+    async def calendar_month_report(
+        self,
+        *,
+        goal_id: uuid.UUID,
+        user_id: uuid.UUID,
+        anchor: date,
+        timezone_name: str,
+        version: str | None = None,
+    ) -> MonthlyMetrics:
+        """The calendar month containing ``anchor`` (any date within the target month) —
+        METRICS CONTRACT §10 CALENDAR_MONTH mode. Correct for 28/29/30/31-day months.
+        """
+        start, end = calendar_month_bounds(anchor)
+        return await self.monthly_report(
+            goal_id=goal_id,
+            user_id=user_id,
+            period_start=start,
+            period_end=end,
+            period_kind="calendar_month",
+            timezone_name=timezone_name,
+            version=version,
+        )
+
+    async def goal_period_report(
+        self,
+        *,
+        goal_id: uuid.UUID,
+        user_id: uuid.UUID,
+        timezone_name: str,
+        version: str | None = None,
+    ) -> MonthlyMetrics:
+        """The goal's own ``[start_date, target_date or today]`` window — METRICS
+        CONTRACT §10 GOAL_PERIOD mode, for a goal whose reporting period is not a
+        calendar month. The goal already carries everything this needs (Phase A/B: no
+        new `MonthlyTarget`-style entity was introduced), so this only reads it.
+        """
+        goal = await self.goals.get_owned(goal_id, user_id)
+        if goal is None:
+            raise NotFoundError("Goal not found.")
+        today_local = current_local_date(resolve_timezone(timezone_name))
+        start, end = goal_period_bounds(goal.start_date, goal.target_date, today_local)
+        return await self.monthly_report(
+            goal_id=goal_id,
+            user_id=user_id,
+            period_start=start,
+            period_end=end,
+            period_kind="goal_period",
+            timezone_name=timezone_name,
+            version=version,
+        )
 
     async def summary(
         self,

@@ -14,7 +14,7 @@ confirm time by calling the same service functions the REST routers call.
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -23,12 +23,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.ai import prompts
 from app.ai.orchestrator import Orchestrator, OrchestratorResult
 from app.ai.provider import LLMMessage
-from app.ai.schemas import ChatAnswerOutput
+from app.ai.schemas import ChatAnswerOutput, WeeklySummaryOutput
 from app.ai.tools.registry import ToolExecutionContext
 from app.core.exceptions import AIUnavailableError, ConflictError, NotFoundError, ValidationError
 from app.core.logging import get_correlation_id, get_logger
 from app.core.pagination import PageParams
 from app.models.ai_conversation import AIConversation
+from app.models.ai_insight import AIInsight
 from app.models.ai_message import AIMessage
 from app.models.ai_mutation_proposal import AIMutationProposal
 from app.models.enums import (
@@ -38,7 +39,12 @@ from app.models.enums import (
     ProposalStatus,
 )
 from app.models.user import User
-from app.repositories.ai import AIMessageRepository, ConversationRepository, ProposalRepository
+from app.repositories.ai import (
+    AIInsightRepository,
+    AIMessageRepository,
+    ConversationRepository,
+    ProposalRepository,
+)
 from app.repositories.goal import GoalRepository
 from app.schemas.action import ActionCreate, ActionRead, ActionUpdate
 from app.schemas.ai import ConversationCreate, MessageCreate
@@ -46,7 +52,7 @@ from app.schemas.goal import GoalCreate, GoalRead
 from app.services.action_service import ActionService
 from app.services.audit_service import AuditService
 from app.services.goal_service import GoalService
-from app.services.scoring_service import current_local_date, resolve_timezone
+from app.services.scoring_service import current_local_date, resolve_timezone, week_start_for
 
 logger = get_logger(__name__)
 
@@ -60,6 +66,7 @@ class AssistantService:
         self.conversations = ConversationRepository(session)
         self.messages = AIMessageRepository(session)
         self.proposals = ProposalRepository(session)
+        self.insights = AIInsightRepository(session)
         self.goals = GoalRepository(session)
         self.audit = AuditService(session)
         self.orchestrator = orchestrator or Orchestrator()
@@ -222,6 +229,112 @@ class AssistantService:
 
         transcript.append(LLMMessage(role="user", content=prompts.chat_user_message(content)))
         return transcript
+
+    # ------------------------------------------------------------------ #
+    # Weekly Intelligence -> AI narration (Phase I/J)
+    # ------------------------------------------------------------------ #
+
+    async def weekly_summary(
+        self, user: User, *, goal_id: uuid.UUID, week_start: date | None = None
+    ) -> tuple[AIInsight, OrchestratorResult]:
+        """A natural-language weekly retrospective for one goal, grounded in
+        `WeeklyIntelligenceService`'s deterministic evidence.
+
+        ``Action Logs -> Deterministic Metrics -> Structured Evidence -> AI -> Natural
+        Language Insight``. The model is given exactly one tool
+        (`get_weekly_intelligence`) and no mutation tools at all — a narration flow has
+        no legitimate reason to propose a write. Every number the model states must come
+        from that tool; nothing here asks it to calculate, and the safety layer's
+        evidence-linkage and UUID-leak checks apply exactly as they do to chat.
+
+        Persists the validated answer as an `AIInsight` row — kept separate from the
+        rule-based `insights` table so model output is never confused with computed
+        truth (see that model's docstring) — and returns it alongside the raw
+        orchestrator result, so the caller can also show which tools actually ran.
+
+        Raises :class:`NotFoundError` if the goal is not the caller's, and
+        :class:`AIUnavailableError` if the run fails closed (no `AIInsight` is written
+        in that case).
+        """
+        goal = await self.goals.get_owned(goal_id, user.id)
+        if goal is None:
+            raise NotFoundError("Goal not found.")
+
+        tz = resolve_timezone(user.timezone)
+        today = current_local_date(tz)
+        target_week_start = week_start or week_start_for(today)
+        period_start = target_week_start
+        period_end = target_week_start + timedelta(days=6)
+
+        transcript = [
+            LLMMessage(role="system", content=prompts.system_message()),
+            LLMMessage(
+                role="system",
+                content=prompts.weekly_summary_context(
+                    period_start=period_start, period_end=period_end, timezone_name=user.timezone
+                ),
+            ),
+            LLMMessage(role="user", content=prompts.weekly_summary_request(goal.id)),
+        ]
+
+        context = ToolExecutionContext(
+            session=self.session,
+            user=user,
+            correlation_id=get_correlation_id(),
+        )
+
+        result = await self.orchestrator.run(
+            context=context,
+            messages=transcript,
+            response_model=WeeklySummaryOutput,
+            include_mutation_tools=False,
+        )
+
+        if not result.ok or result.answer is None:
+            reason = result.unavailable.reason if result.unavailable else "unknown"
+            logger.warning(
+                "ai_weekly_summary_unavailable", extra={"goal_id": str(goal_id), "reason": reason}
+            )
+            raise AIUnavailableError(
+                result.unavailable.message
+                if result.unavailable
+                else "The assistant is temporarily unavailable."
+            )
+
+        answer = result.answer
+        assert isinstance(answer, WeeklySummaryOutput)
+
+        insight = AIInsight(
+            user_id=user.id,
+            goal_id=goal.id,
+            period_start=answer.period_start,
+            period_end=answer.period_end,
+            headline=answer.headline,
+            summary=answer.summary,
+            facts=[fact.model_dump(mode="json") for fact in answer.facts],
+            interpretations=[item.model_dump(mode="json") for item in answer.interpretations],
+            suggestions=[item.model_dump(mode="json") for item in answer.suggestions],
+            provider=result.provider,
+            model=result.model,
+        )
+        self.insights.add(insight)
+        await self.session.flush()
+
+        return insight, result
+
+    async def list_insights(
+        self,
+        user_id: uuid.UUID,
+        *,
+        params: PageParams,
+        goal_id: uuid.UUID | None = None,
+    ) -> tuple[list[AIInsight], int]:
+        """Previously generated AI narratives, most recent period first."""
+        items = await self.insights.list_for_user(
+            user_id, goal_id=goal_id, limit=params.limit, offset=params.offset
+        )
+        total = await self.insights.count_for_user(user_id, goal_id=goal_id)
+        return items, total
 
     # ------------------------------------------------------------------ #
     # Proposals
