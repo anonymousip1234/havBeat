@@ -115,6 +115,18 @@ export interface ActionLog {
   created_at: string;
 }
 
+/**
+ * Response of `POST /action-logs` — the write plus the metric it recomputed in the same
+ * transaction. `daily_score` is `null` only when the goal had zero eligible actions on
+ * that day (see `docs/database.md`'s absence-vs-zero rule); it must never be coerced to 0.
+ */
+export interface ActionLogWithMetric {
+  log: ActionLog;
+  daily_score: string | null;
+  scoring_algorithm_version: string;
+  superseded_log_id: string | null;
+}
+
 /** One row of the dashboard's "Today" list — an eligible action joined with its goal and log. */
 export interface TodayActionEntry {
   action: Action;

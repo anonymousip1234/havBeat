@@ -34,7 +34,7 @@ export interface PanelState<T> {
   refetch: () => void;
 }
 
-function toPanelState<T>(query: UseQueryResult<T>): PanelState<T> {
+export function toPanelState<T>(query: UseQueryResult<T>): PanelState<T> {
   const unavailable = query.error instanceof ApiError && query.error.isAiUnavailable;
   return {
     data: query.data ?? null,
