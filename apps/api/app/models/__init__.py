@@ -21,19 +21,30 @@ from app.models.enums import (
     ActionLogStatus,
     AIMessageRole,
     AuditActor,
+    Challenge,
+    FocusArea,
+    GoalDurationBand,
     GoalStatus,
     InsightKind,
     InsightSeverity,
     InsightStatus,
+    LifeStage,
+    MotivationStyle,
+    OnboardingStage,
+    OnboardingStatus,
     ProposalKind,
     ProposalStatus,
+    ReflectionTimePreference,
 )
 from app.models.goal import Goal
 from app.models.insight import Insight
 from app.models.metric_version import MetricVersion
+from app.models.onboarding_profile import OnboardingProfile
 from app.models.reflection import Reflection
 from app.models.refresh_token import RefreshToken
 from app.models.user import User
+from app.models.user_challenge import UserChallenge
+from app.models.user_focus_area import UserFocusArea
 from app.models.weekly_metric import WeeklyMetric
 
 __all__ = [
@@ -49,18 +60,29 @@ __all__ = [
     "AuditActor",
     "AuditLog",
     "Base",
+    "Challenge",
     "DailyMetric",
+    "FocusArea",
     "Goal",
+    "GoalDurationBand",
     "GoalStatus",
     "Insight",
     "InsightKind",
     "InsightSeverity",
     "InsightStatus",
+    "LifeStage",
     "MetricVersion",
+    "MotivationStyle",
+    "OnboardingProfile",
+    "OnboardingStage",
+    "OnboardingStatus",
     "ProposalKind",
     "ProposalStatus",
     "Reflection",
+    "ReflectionTimePreference",
     "RefreshToken",
     "User",
+    "UserChallenge",
+    "UserFocusArea",
     "WeeklyMetric",
 ]

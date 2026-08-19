@@ -9,6 +9,7 @@ from app.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
 
 if TYPE_CHECKING:
     from app.models.goal import Goal
+    from app.models.onboarding_profile import OnboardingProfile
     from app.models.refresh_token import RefreshToken
 
 
@@ -36,4 +37,10 @@ class User(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
     goals: Mapped[list[Goal]] = relationship(
         back_populates="user", cascade="all, delete-orphan", passive_deletes=True
+    )
+    onboarding_profile: Mapped[OnboardingProfile | None] = relationship(
+        back_populates="user",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        uselist=False,
     )

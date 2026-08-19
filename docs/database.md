@@ -240,6 +240,68 @@ Append-only trail of state-changing operations.
 | `correlation_id` | varchar(64) | ties the entry back to application logs |
 | `context` | jsonb | small, non-sensitive. Never passwords, tokens, or full free text. |
 
+### Onboarding tables
+
+Support the guided first-time-user flow (registration -> personalization -> one goal ->
+3-7 actions -> first check-in). Deliberately **not** a JSON blob: every answer is a real,
+independently-queryable column or row, which is what lets product analytics segment on
+them later without parsing free-form JSON. Reuses `goals`/`actions` verbatim - there is
+no second goal or action model here, only a pointer to which existing goal came from
+onboarding.
+
+**`onboarding_profiles`** - one row per user (`UNIQUE(user_id)`).
+
+| Column | Type | Notes |
+| --- | --- | --- |
+| `user_id` | uuid FK -> users | unique, cascade delete |
+| `status` | enum `onboarding_status` | `not_started`, `in_progress`, `completed` |
+| `current_stage` | enum `onboarding_stage` | resume point; monotonic - never moves backward, even if an earlier answer is edited later |
+| `life_stage` | enum `life_stage` | role, not demographic - see below |
+| `future_you_statement` | text | nullable; untrusted free text, `1..2000` chars (check) |
+| `pride_statement` | text | nullable; untrusted free text, `1..1000` chars (check) |
+| `primary_goal_duration_band` | enum `goal_duration_band` | `short_term` / `medium_term` / `long_term`, the user's stated intent |
+| `primary_goal_id` | uuid FK -> goals | nullable, `SET NULL` on goal delete; the resumability anchor for the goal-creation step |
+| `reflection_time_preference` | enum `reflection_time_preference` | nullable, optional personalization |
+| `reflection_time_custom` | varchar(64) | nullable; only meaningful when preference is `custom` (enforced in the service, not a DB check - same pattern as `Action.unit`/`target_quantity`) |
+| `motivation_style` | enum `motivation_style` | nullable, optional personalization |
+| `completed_at` | timestamptz | nullable |
+
+**`user_focus_areas`** / **`user_challenges`** - the two "select up to 3" answers, each a
+small normalized child table rather than an array or JSON column:
+
+| Column | Type | Notes |
+| --- | --- | --- |
+| `user_id` | uuid FK -> users | indexed, cascade delete |
+| `focus_area` / `challenge` | enum | `focus_area` / `challenge` |
+| `created_at` | timestamptz | no `updated_at` - rows are replaced wholesale on edit, never updated in place |
+
+**`UNIQUE(user_id, focus_area)`** / **`UNIQUE(user_id, challenge)`** make "no duplicate
+selections" a database guarantee rather than an application-only rule. "At most 3" is
+enforced in `app.services.onboarding_service` (a per-user row count is not expressible
+as a column-level CHECK), the same place `MAX_GOALS_PER_USER` is enforced for goals.
+
+**Why not a JSON blob:** a single opaque `preferences` column would make every future
+segmentation query ("how many users picked Health & Fitness") a JSON-parsing exercise
+and would not let the database enforce uniqueness or length limits at all. The schema
+above costs three small tables and buys back indexable columns, DB-level constraints,
+and forward compatibility with new focus areas/challenges (an enum value addition, not a
+migration of parsed blobs).
+
+**Why role, not demographics, is the segmentation axis:** `life_stage` answers "what
+best describes you" (student, professional, entrepreneur, personal growth, other) and is
+never exclusive with anything else about the person. No demographic attribute (e.g.
+gender) is modeled in this MVP; if one is added later it must remain optional and must
+never gate which goals or actions a user can create.
+
+**Goal duration -> `target_date` mapping:** `Goal.target_date` is already nullable, so
+`long_term` ("6 months+") maps to `target_date = NULL` (open-ended) with no invented
+value. `short_term` and `medium_term` get a computed default (`start_date + 21 days` /
+`start_date + 90 days` respectively, see `default_target_date` in
+`app.services.onboarding_service`) that the user can still override before submitting,
+since `GoalCreate.target_date` already accepts an explicit date. The band itself is
+recorded on `onboarding_profiles`, not on `Goal`, because it is an onboarding-UI concept
+with no meaning for goals created outside the flow.
+
 ## Transactions
 
 One transaction per HTTP request, owned by the `get_db` dependency: committed if the
@@ -255,6 +317,7 @@ background job, no Celery, no Redis, and no eventual consistency.
 ```
 0001_initial_schema        all 15 tables, indexes, constraints, enums
 0002_seed_metric_versions  inserts the active "v1" row
+0003_onboarding_profile    onboarding_profiles, user_focus_areas, user_challenges
 ```
 
 Seeding `v1` is a data migration rather than application bootstrap because every metric row

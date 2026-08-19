@@ -12,6 +12,7 @@ from app.api.v1 import (
     goals,
     insights,
     metrics,
+    onboarding,
     reflections,
     users,
 )
@@ -21,6 +22,7 @@ api_router = APIRouter()
 # Order matters only for documentation grouping; paths do not collide.
 api_router.include_router(auth.router)
 api_router.include_router(users.router)
+api_router.include_router(onboarding.router)
 api_router.include_router(goals.router)
 api_router.include_router(actions.router)
 api_router.include_router(action_logs.router)
