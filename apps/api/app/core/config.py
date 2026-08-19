@@ -6,9 +6,10 @@ import json
 from enum import StrEnum
 from functools import lru_cache
 from pathlib import Path
+from typing import Annotated
 
 from pydantic import Field, field_validator, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 API_DIR = Path(__file__).resolve().parents[2]
 
@@ -58,8 +59,11 @@ class Settings(BaseSettings):
     BCRYPT_ROUNDS: int = 12
 
     # --- CORS -------------------------------------------------------------
-    CORS_ORIGINS: list[str] = Field(
-        default_factory=lambda: ["http://localhost:5173", "http://127.0.0.1:5173"]
+    # NoDecode: pydantic-settings otherwise tries to JSON-decode any complex-typed
+    # env var itself before our validator below ever runs, which breaks the
+    # comma-separated form. NoDecode hands the raw string straight to the validator.
+    CORS_ORIGINS: Annotated[list[str], NoDecode] = Field(
+        default_factory=lambda: ["http://localhost:3000", "http://127.0.0.1:3000"]
     )
 
     # --- Rate limiting ----------------------------------------------------

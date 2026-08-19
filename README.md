@@ -5,8 +5,9 @@ care about, break them into concrete repeatable **actions**, log what you actual
 did each day, and havBeat turns that stream of evidence into scored metrics,
 rule-based insights, and an AI assistant that can only ever talk about *your* data.
 
-This repository currently contains the **backend API** (`apps/api`). The web client
-(`apps/web`) is a later pass.
+This repository contains both the **backend API** (`apps/api`, FastAPI) and the
+**web client** (`apps/web`, Next.js) — the web client talks to the API only from
+server-side code, never exposing backend credentials to the browser.
 
 ## What it does
 
@@ -45,6 +46,17 @@ uvicorn app.main:create_app --factory --reload
 
 Then open <http://127.0.0.1:8000/docs>.
 
+To run the web client against it, in a second terminal:
+
+```bash
+cp apps/web/.env.example apps/web/.env.local
+cd apps/web
+npm ci
+npm run dev
+```
+
+Then open <http://127.0.0.1:3000>.
+
 **Full setup, including running the test suite and a copy-pasteable end-to-end
 curl walkthrough, is in [`docs/local-development.md`](docs/local-development.md).**
 
@@ -52,10 +64,10 @@ curl walkthrough, is in [`docs/local-development.md`](docs/local-development.md)
 
 ```
 apps/api/     FastAPI backend: routers -> services -> repositories -> models
-apps/web/     Web client (not yet implemented)
-infra/        docker-compose for local Postgres + API
+apps/web/     Next.js web client: server-side BFF routes call the backend API
+infra/        docker-compose for local Postgres + API + web
 docs/         Architecture, API, database, security, testing, env-var reference
-.github/      CI workflows
+.github/      CI workflows (api-ci.yml, web-ci.yml)
 ```
 
 ## Documentation

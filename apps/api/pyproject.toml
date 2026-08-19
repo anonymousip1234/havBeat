@@ -2,7 +2,7 @@
 name = "havbeat-api"
 version = "0.1.0"
 description = "havBeat backend API — personal behavior-intelligence platform"
-readme = "../../README.md"
+readme = "README.md"
 requires-python = ">=3.12"
 
 dependencies = [
@@ -16,6 +16,10 @@ dependencies = [
     "python-jose[cryptography]>=3.3",
     "bcrypt>=4.1",
     "python-multipart>=0.0.9",
+    # zoneinfo (used throughout scoring/action-log local_date logic) reads the IANA
+    # tz database from the OS on Linux/macOS, but Windows ships none — this package
+    # is zoneinfo's documented fallback source and is a no-op import elsewhere.
+    "tzdata>=2024.1; sys_platform == 'win32'",
 ]
 
 [project.optional-dependencies]

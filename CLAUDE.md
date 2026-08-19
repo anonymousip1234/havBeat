@@ -5,8 +5,10 @@ Guidance for AI coding agents and humans working in this repository.
 ## What this is
 
 havBeat is a personal behavior-intelligence platform. The backend lives in
-`apps/api` (FastAPI + SQLAlchemy 2.0 async + Alembic + PostgreSQL). `apps/web` is
-reserved for a later frontend pass and is intentionally empty.
+`apps/api` (FastAPI + SQLAlchemy 2.0 async + Alembic + PostgreSQL). The web
+client lives in `apps/web` (Next.js 15 + React 19, TypeScript) — it talks to
+the backend only from server-side code (route handlers/server components),
+never exposing `API_BASE_URL` or backend credentials to the browser.
 
 ## Repository structure
 
@@ -31,7 +33,20 @@ apps/api/
   alembic/versions/         migrations
   tests/unit/               no database required
   tests/integration/        real Postgres required
-infra/docker-compose.yml    postgres:16 + api
+apps/web/
+  package.json               scripts: dev, build, start, lint, typecheck, test, e2e
+  Dockerfile                 multi-stage Next.js standalone build (node:22-alpine)
+  .env.example                NEXT_PUBLIC_APP_URL, API_BASE_URL (server-only),
+                               AUTH_COOKIE_DOMAIN, AI_REQUEST_TIMEOUT_MS
+  src/
+    app/                     (app)/ (auth)/ (marketing)/ route groups; api/ has
+                             BFF route handlers under api/bff/* and api/auth/*
+    components/              dashboard, goals, auth feature components
+    hooks/
+    middleware.ts
+  tests/                     component tests (Vitest + Testing Library)
+  e2e/                       Playwright specs, e.g. ai-degradation.spec.ts, journey.spec.ts
+infra/docker-compose.yml    postgres:16 + api + web
 docs/                       database, api, security, testing, environment-variables,
                             local-development, ai-architecture
 ```
@@ -77,6 +92,29 @@ export TEST_DATABASE_URL=postgresql+asyncpg://postgres:pw@127.0.0.1:5432/havbeat
 
 Each test runs inside a transaction wrapped in a savepoint and is rolled back
 afterwards, so tests never see each other's rows.
+
+## Key commands (apps/web)
+
+Run everything below from `apps/web`.
+
+```bash
+npm ci
+
+npm run dev                        # Next.js dev server on :3000
+npm run build && npm run start     # production build / serve
+
+npm run lint                       # next lint
+npm run typecheck                  # tsc --noEmit
+npm run test                       # vitest run (component tests)
+npm run e2e                        # playwright test
+```
+
+`apps/web` calls the backend only from server-side code (route handlers,
+server components, server actions) via the server-only `API_BASE_URL` env
+var — it is never sent to the browser. `NEXT_PUBLIC_APP_URL` is the only
+`NEXT_PUBLIC_*` value. CI (`web-ci.yml`) runs lint/typecheck, tests, a
+Next.js build, and a Docker build-only gate — no backend credentials
+required, matching the API's `AI_PROVIDER=mock` posture.
 
 ## Layering rules (enforced by convention and by tests)
 
