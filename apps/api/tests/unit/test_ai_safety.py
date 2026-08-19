@@ -12,11 +12,13 @@ import uuid
 import pytest
 
 from app.ai.safety import (
+    BANNED_CLINICAL_PATTERNS,
     BANNED_PHRASES,
     SafetyContext,
     SafetyViolation,
     check_evidence_linkage,
     check_language,
+    check_no_clinical_claims,
     check_non_degenerate,
     check_uuid_leakage,
     enforce,
@@ -119,6 +121,74 @@ def test_banned_language_detected_anywhere_in_the_answer() -> None:
     with pytest.raises(SafetyViolation) as exc:
         enforce(unsafe, SafetyContext(allowed_uuids=set()))
     assert exc.value.rule == "banned_language"
+
+
+# --------------------------------------------------------------------------- #
+# Clinical claims (Phase 8: onboarding personalization)
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize(
+    "claim",
+    [
+        "You have ADHD based on how often you procrastinate.",
+        "you have depression",
+        "You might have an anxiety disorder given your challenges.",
+        "you're clinically depressed",
+        "This is a sign of a mental illness.",
+        "That looks like a sign of a psychological condition.",
+        "Your pattern is consistent with a diagnosis of ADHD.",
+        "You should be evaluated for bipolar disorder.",
+    ],
+)
+def test_clinical_claims_are_rejected(claim: str) -> None:
+    with pytest.raises(SafetyViolation) as exc:
+        check_no_clinical_claims([claim])
+    assert exc.value.rule == "clinical_claim"
+
+
+def test_every_declared_clinical_pattern_actually_trips_the_check() -> None:
+    """Guards against a pattern being added to the tuple but never matching anything.
+
+    One sample per pattern, in the same order as `BANNED_CLINICAL_PATTERNS` — positional
+    rather than keyed by the regex source, so reformatting a pattern's string across
+    multiple lines can never desync this test from the list it is meant to cover.
+    """
+    samples = [
+        "you have adhd",
+        "you are depressed",
+        "this is a sign of a mental illness",
+        "consistent with a diagnosis of adhd",
+        "you should be evaluated for this",
+    ]
+    assert len(samples) == len(BANNED_CLINICAL_PATTERNS)
+    for pattern, sample in zip(BANNED_CLINICAL_PATTERNS, samples, strict=True):
+        assert pattern.search(sample), f"sample {sample!r} does not match {pattern.pattern!r}"
+        with pytest.raises(SafetyViolation):
+            check_no_clinical_claims([sample])
+
+
+@pytest.mark.parametrize(
+    "acceptable",
+    [
+        "You said procrastination is one of your challenges.",
+        "Your life stage is set to 'professional'.",
+        "This challenge has come up in three of your last five reflections.",
+        "You told havBeat you'd like a direct, data-driven motivation style.",
+        "The medication reminder action was completed on time.",  # 'medication' alone is fine
+    ],
+)
+def test_ordinary_personalization_language_passes(acceptable: str) -> None:
+    check_no_clinical_claims([acceptable])
+
+
+def test_clinical_claim_detected_anywhere_in_the_answer() -> None:
+    unsafe = answer(
+        suggestions=[SuggestionItem(statement="Given this, you have an anxiety disorder.")],
+    )
+    with pytest.raises(SafetyViolation) as exc:
+        enforce(unsafe, SafetyContext(allowed_uuids=set()))
+    assert exc.value.rule == "clinical_claim"
 
 
 # --------------------------------------------------------------------------- #
@@ -306,6 +376,7 @@ def test_is_safe_returns_boolean_instead_of_raising() -> None:
     ("build", "expected_rule"),
     [
         (lambda: answer(text="You are lazy about this."), "banned_language"),
+        (lambda: answer(text="You have ADHD, that's why this is hard."), "clinical_claim"),
         (
             lambda: answer(
                 facts=[fact("f1")],

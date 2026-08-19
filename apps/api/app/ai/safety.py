@@ -1,13 +1,19 @@
 """Output safety checks. Every check fails **closed**.
 
-Three independent guards run over every structured answer before it is stored or shown:
+Independent guards run over every structured answer before it is stored or shown:
 
-1. **Language check** — havBeat is a behavior tool, and shaming language is both unkind and
-   counterproductive. A banned phrase anywhere in the output rejects the whole answer.
-2. **Evidence linkage** — every interpretation must cite at least one fact id that
+1. **Language check** — havBeat is a behavior tool, and shaming or overclaiming language is
+   both unkind and counterproductive. A banned phrase anywhere in the output rejects the
+   whole answer.
+2. **Clinical claim check** — no psychological or medical diagnosis, claim, or judgment,
+   even one that reads as plausible given self-reported onboarding context (life stage,
+   "challenges", motivation style). havBeat observes recorded actions, not conditions.
+3. **Non-degenerate output** — a structurally valid but empty or content-free answer is
+   rejected rather than shown as if it said something.
+4. **Evidence linkage** — every interpretation must cite at least one fact id that
    actually exists in the answer's own fact list. This is what stops confident-sounding
    claims that nothing supports.
-3. **Cross-user UUID leak guard** — any UUID appearing in the output must be one the tools
+5. **Cross-user UUID leak guard** — any UUID appearing in the output must be one the tools
    legitimately returned for *this* user. A UUID the model produced from nowhere (or
    remembered from another context) rejects the answer.
 
@@ -64,6 +70,29 @@ BANNED_CLAIM_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\byou will never\b", re.IGNORECASE),
     re.compile(r"\byou clearly don'?t care\b", re.IGNORECASE),
     re.compile(r"\bproves that you\b", re.IGNORECASE),
+)
+
+#: Psychological/medical diagnosis-shaped claims. havBeat observes recorded actions, not
+#: clinical conditions — a behavior-intelligence assistant has no business asserting one,
+#: no matter how suggestive the self-reported "challenges" or life stage look. Matched
+#: independently of `BANNED_CLAIM_PATTERNS` so a rejection is traceable to its own rule.
+BANNED_CLINICAL_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(
+        r"\byou (have|has|'ve got|might have|may have) "
+        r"(adhd|ocd|ptsd|bipolar(?: disorder)?|depression|(?:an? )?anxiety disorder"
+        r"|a mood disorder|a personality disorder)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(r"\byou('re| are) (clinically )?(depressed|anxious|bipolar)\b", re.IGNORECASE),
+    re.compile(
+        r"\b(this|that) (is|looks like|sounds like) (a )?sign of (a |an )?"
+        r"(mental|psychological|clinical) (illness|disorder|condition)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\bconsistent with (a diagnosis of|adhd|depression|an anxiety disorder)\b", re.IGNORECASE
+    ),
+    re.compile(r"\byou (should|need to) be (diagnosed|evaluated) for\b", re.IGNORECASE),
 )
 
 
@@ -124,6 +153,23 @@ def check_language(texts: list[str]) -> None:
             if pattern.search(text):
                 raise SafetyViolation(
                     "banned_language", f"matches disallowed claim pattern '{pattern.pattern}'"
+                )
+
+
+def check_no_clinical_claims(texts: list[str]) -> None:
+    """Reject psychological or medical claims, diagnoses, or judgments.
+
+    Phase 8 introduced onboarding personalization (life stage, self-reported
+    "challenges", motivation style) as optional tool context. That is exactly the kind
+    of material a model could otherwise be tempted to over-read into a diagnosis — this
+    check is the deterministic backstop for the system prompt's "Personalization"
+    section, independent of whether the model actually followed that instruction.
+    """
+    for text in texts:
+        for pattern in BANNED_CLINICAL_PATTERNS:
+            if pattern.search(text):
+                raise SafetyViolation(
+                    "clinical_claim", f"matches disallowed clinical pattern '{pattern.pattern}'"
                 )
 
 
@@ -189,6 +235,7 @@ def enforce(answer: AIStructuredAnswer, context: SafetyContext) -> None:
     """
     texts = answer.all_text()
     check_language(texts)
+    check_no_clinical_claims(texts)
     check_non_degenerate(answer)
     check_evidence_linkage(answer)
     check_uuid_leakage(texts, context)

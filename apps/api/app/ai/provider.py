@@ -110,6 +110,10 @@ class MockLLMProvider:
     #: Keyword -> tool name. Checked in order, first match wins per group.
     READ_ROUTES: tuple[tuple[tuple[str, ...], str], ...] = (
         (("pattern", "trend", "habit", "weekday", "consistent"), "get_behavior_patterns"),
+        (
+            ("personalize", "tailor", "motivat", "future you", "life stage"),
+            "get_personalization_context",
+        ),
         (("week", "weekly"), "get_weekly_metrics"),
         (("month", "monthly"), "get_monthly_metrics"),
         (("reflection", "journal", "wrote", "felt"), "get_reflections"),
