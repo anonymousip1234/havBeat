@@ -413,10 +413,21 @@ class OnboardingService:
         a goal the caller does not own. The returned ``bool`` tells the router which
         happened, so it can choose 200 vs. 201.
 
+        The check-then-act read of `primary_goal_id` below is done under
+        `OnboardingProfileRepository.get_for_user_for_update`'s row lock, not the
+        plain, already-loaded `profile` the router handed in - without it, two
+        genuinely concurrent submissions (e.g. two browser tabs) could both observe
+        "no goal yet" before either commits and each create one, leaving an orphaned
+        duplicate goal even though `primary_goal_id` itself only ever points at one.
+
         `start_date` is the caller's current local day (server-computed, exactly like
         every other local-date-bearing write in this codebase); `target_date` is the
         band's default unless the caller supplied an explicit override.
         """
+        locked = await self.repo.get_for_user_for_update(user.id)
+        if locked is not None:
+            profile = locked
+
         if profile.primary_goal_id is not None:
             goal = await self.goal_service.get_goal(profile.primary_goal_id, user.id)
             return goal, False
@@ -507,7 +518,17 @@ class OnboardingService:
         second, structural layer of that guarantee: even a failure this upfront pass
         cannot catch (e.g. a concurrent change) still cannot leave a partial set
         behind, because the stage only advances after every action is created.
+
+        The `current_stage` check below is done under
+        `OnboardingProfileRepository.get_for_user_for_update`'s row lock for the same
+        reason `create_primary_goal` takes it: two genuinely concurrent submissions of
+        this step (e.g. two browser tabs) must not both observe "not yet past ACTIONS"
+        and each create their own batch.
         """
+        locked = await self.repo.get_for_user_for_update(user.id)
+        if locked is not None:
+            profile = locked
+
         if profile.primary_goal_id is None:
             raise ValidationError("Create your primary goal before adding actions.")
 

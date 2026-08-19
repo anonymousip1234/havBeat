@@ -709,6 +709,37 @@ async def _profile_with_goal(
     return service, profile
 
 
+async def test_get_for_user_for_update_returns_the_callers_current_profile(
+    db_session: AsyncSession,
+) -> None:
+    """Functional coverage for `OnboardingProfileRepository.get_for_user_for_update`,
+    the row-locking fetch `create_primary_goal`/`create_onboarding_actions` take to
+    close a real concurrency gap: two genuinely concurrent duplicate submissions (e.g.
+    the same onboarding step submitted from two browser tabs) could otherwise both
+    pass a check-then-act read of profile state before either commits, each creating
+    its own goal or action batch.
+
+    A true two-transaction race isn't reproducible against this single-session test
+    harness (see `tests/conftest.py`'s savepoint-per-test isolation) - `FOR UPDATE`'s
+    blocking behavior across transactions is exercised by code review and by the
+    identical, already-established pattern `AIMutationProposalRepository
+    .get_owned_for_update` uses for the same class of bug. What this test does verify:
+    the locking fetch resolves to the same row a plain fetch would, scoped to the
+    right user, so it is a safe drop-in for the check-then-act reads it replaces.
+    """
+    user = await create_user(db_session)
+    other_user = await create_user(db_session)
+    service = OnboardingService(db_session)
+    profile = await service.get_or_create_profile(user.id)
+    await service.get_or_create_profile(other_user.id)
+
+    locked = await service.repo.get_for_user_for_update(user.id)
+
+    assert locked is not None
+    assert locked.id == profile.id
+    assert locked.user_id == user.id
+
+
 async def test_create_onboarding_actions_requires_a_primary_goal(
     db_session: AsyncSession,
 ) -> None:

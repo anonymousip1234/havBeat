@@ -27,6 +27,31 @@ class OnboardingProfileRepository(BaseRepository[OnboardingProfile]):
         result = await self.session.execute(stmt)
         return result.scalar_one_or_none()
 
+    async def get_for_user_for_update(self, user_id: uuid.UUID) -> OnboardingProfile | None:
+        """Row-locking fetch for the two composite writes whose idempotency depends on
+        a check-then-act read of profile state (`OnboardingService.create_primary_goal`,
+        `.create_onboarding_actions`) - the same `FOR UPDATE` pattern
+        `AIMutationProposalRepository.get_owned_for_update` already uses to close the
+        identical class of bug (a double-click creating an entity twice).
+
+        ``FOR UPDATE`` serialises two genuinely concurrent duplicate submissions (e.g.
+        the same onboarding step submitted from two browser tabs at once): the second
+        transaction blocks here until the first commits, so it observes the first
+        one's actual result instead of also creating its own goal/actions.
+        ``populate_existing()`` is defensive belt-and-braces alongside the lock - it
+        guarantees a refresh even if a future caller reaches this method with local,
+        not-yet-flushed edits already pending on the identity-mapped object.
+        """
+        stmt = (
+            select(OnboardingProfile)
+            .where(OnboardingProfile.user_id == user_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+            .limit(1)
+        )
+        result = await self.session.execute(stmt)
+        return result.scalar_one_or_none()
+
 
 class UserFocusAreaRepository(BaseRepository[UserFocusArea]):
     model = UserFocusArea
