@@ -240,6 +240,32 @@ Append-only trail of state-changing operations.
 | `correlation_id` | varchar(64) | ties the entry back to application logs |
 | `context` | jsonb | small, non-sensitive. Never passwords, tokens, or full free text. |
 
+#### The onboarding funnel
+
+There is no separate analytics/event system - the eleven onboarding funnel milestones
+are ordinary `audit_logs` rows, `event LIKE 'onboarding.%'`, written by
+`OnboardingService` and (for the check-in pair) `ActionLogService`. See the module
+docstring at the top of `app/services/onboarding_service.py` for the full mapping from
+each milestone's plain-English name (`onboarding_started`, `about_you_completed`,
+`goals_selected`, `challenges_selected`, `future_you_completed`, `first_goal_created`,
+`action_setup_started`, `action_created`, `onboarding_completed`,
+`first_checkin_started`, `first_checkin_completed`) to its dotted `event` value.
+
+A funnel/conversion query is one `GROUP BY event`:
+
+```sql
+select event, count(distinct user_id)
+from audit_logs
+where event like 'onboarding.%'
+group by event;
+```
+
+"Which goal (focus-area) categories are most common" and "which challenge categories
+are most common" read `context->'focus_areas'` / `context->'challenges'` off the
+`onboarding.goals_selected` / `onboarding.challenges_selected` rows - both are JSONB
+arrays of the same bounded enum values `user_focus_areas`/`user_challenges` store, not
+free text, so no PII or raw input ever appears in `context`.
+
 ### Onboarding tables
 
 Support the guided first-time-user flow (registration -> personalization -> one goal ->

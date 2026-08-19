@@ -18,6 +18,41 @@ and :class:`~app.services.action_service.ActionService` - the same services the 
 `/goals` and `/goals/{id}/actions` endpoints call - so onboarding never re-implements
 their validation rules (title uniqueness, `MAX_GOALS_PER_USER`, `MAX_ACTIONS_PER_GOAL`,
 `start_date` ordering, and so on all still apply).
+
+Product analytics: the onboarding funnel
+------------------------------------------
+There is no second event-tracking system. Every `self.audit.record(...)` call below
+whose event starts with ``onboarding.`` doubles as a funnel-analytics event, using the
+same `AuditLog`/`AuditService` every other domain write already logs through (see
+`app/models/audit_log.py`). The eleven funnel milestones, and where each is emitted::
+
+    onboarding_started       -> onboarding.started               (get_or_create_profile)
+    about_you_completed      -> onboarding.about_you_completed    (set_life_stage)
+    goals_selected           -> onboarding.goals_selected         (set_focus_areas)
+    challenges_selected      -> onboarding.challenges_selected    (set_challenges)
+    future_you_completed     -> onboarding.future_you_completed   (set_future_you)
+    first_goal_created       -> onboarding.first_goal_created     (record_primary_goal)
+    action_setup_started     -> onboarding.action_setup_started   (record_primary_goal)
+    action_created           -> onboarding.action_created         (create_onboarding_actions, once per action)
+    onboarding_completed     -> onboarding.completed              (complete)
+    first_checkin_started    -> onboarding.first_checkin_started  (ActionLogService.create_log)
+    first_checkin_completed  -> onboarding.first_checkin_completed(ActionLogService.create_log)
+
+The dotted form matches every other event this app logs (`goal.created`,
+`action_log.superseded`, `auth.login_failed`, ...) rather than starting a second,
+inconsistent naming style next to it; the plain-English names above are what a product
+analyst would ask for, and are exactly what `event` equals once the `onboarding.`
+prefix is dropped, so both vocabularies stay trivially mappable to each other.
+
+Every context payload here is small and non-sensitive by construction: enum values,
+counts, and ids, never free text - the Future YOU / pride statements are explicitly
+excluded even by length-only proxy fields (see `set_future_you`), no demographic
+inference is added beyond the product's own already-non-demographic `LifeStage` (see
+its docstring), and never a secret or a token. Each event answers a piece of:
+"where do users abandon onboarding, how many reach goal creation / 3+ actions /
+completion / a first check-in, and which goal (focus-area) and challenge categories
+are most common" - see `docs/database.md`'s "The onboarding funnel" section for an
+example query, and `tests/unit/test_onboarding_analytics.py` for the full contract.
 """
 
 from __future__ import annotations
@@ -198,12 +233,22 @@ class OnboardingService:
         return profile
 
     @staticmethod
-    def _advance(profile: OnboardingProfile, stage: OnboardingStage) -> None:
-        """Move `current_stage` forward only - never backward."""
-        if _STAGE_ORDER.index(stage) > _STAGE_ORDER.index(profile.current_stage):
+    def _advance(profile: OnboardingProfile, stage: OnboardingStage) -> bool:
+        """Move `current_stage` forward only - never backward.
+
+        Returns whether this call actually moved the stage. Every `*_completed` /
+        `*_selected` funnel event below is gated on this return value rather than
+        firing unconditionally: `_advance` itself is what already makes a resubmitted
+        stage idempotent (a user editing an earlier answer via Back does not move
+        `current_stage` again), so reusing the same signal is what keeps the funnel
+        counting each user once per stage instead of once per save.
+        """
+        advanced = _STAGE_ORDER.index(stage) > _STAGE_ORDER.index(profile.current_stage)
+        if advanced:
             profile.current_stage = stage
         if profile.status is OnboardingStatus.NOT_STARTED:
             profile.status = OnboardingStatus.IN_PROGRESS
+        return advanced
 
     # ------------------------------------------------------------------ #
     # Stage 1 - About you
@@ -217,16 +262,17 @@ class OnboardingService:
         actor: AuditActor = AuditActor.USER,
     ) -> OnboardingProfile:
         profile.life_stage = life_stage
-        self._advance(profile, OnboardingStage.WHAT_MATTERS)
+        advanced = self._advance(profile, OnboardingStage.WHAT_MATTERS)
         await self.session.flush()
-        self.audit.record(
-            event="onboarding.about_you_completed",
-            entity_type="onboarding_profile",
-            entity_id=profile.id,
-            user_id=profile.user_id,
-            actor=actor,
-            context={"life_stage": life_stage.value},
-        )
+        if advanced:
+            self.audit.record(
+                event="onboarding.about_you_completed",
+                entity_type="onboarding_profile",
+                entity_id=profile.id,
+                user_id=profile.user_id,
+                actor=actor,
+                context={"life_stage": life_stage.value},
+            )
         return profile
 
     # ------------------------------------------------------------------ #
@@ -242,16 +288,19 @@ class OnboardingService:
     ) -> OnboardingProfile:
         self._validate_selection(areas, MAX_FOCUS_AREAS, label="focus area")
         await self.focus_areas.replace_for_user(profile.user_id, areas)
-        self._advance(profile, OnboardingStage.CHALLENGES)
+        advanced = self._advance(profile, OnboardingStage.CHALLENGES)
         await self.session.flush()
-        self.audit.record(
-            event="onboarding.goals_selected",
-            entity_type="onboarding_profile",
-            entity_id=profile.id,
-            user_id=profile.user_id,
-            actor=actor,
-            context={"count": len(areas)},
-        )
+        if advanced:
+            self.audit.record(
+                event="onboarding.goals_selected",
+                entity_type="onboarding_profile",
+                entity_id=profile.id,
+                user_id=profile.user_id,
+                actor=actor,
+                # The bounded enum values themselves (never free text) - this is what
+                # answers "which goal categories are most common", not just how many.
+                context={"focus_areas": [area.value for area in areas], "count": len(areas)},
+            )
         return profile
 
     async def set_challenges(
@@ -263,16 +312,22 @@ class OnboardingService:
     ) -> OnboardingProfile:
         self._validate_selection(challenges, MAX_CHALLENGES, label="challenge")
         await self.challenges.replace_for_user(profile.user_id, challenges)
-        self._advance(profile, OnboardingStage.FUTURE_YOU)
+        advanced = self._advance(profile, OnboardingStage.FUTURE_YOU)
         await self.session.flush()
-        self.audit.record(
-            event="onboarding.challenges_selected",
-            entity_type="onboarding_profile",
-            entity_id=profile.id,
-            user_id=profile.user_id,
-            actor=actor,
-            context={"count": len(challenges)},
-        )
+        if advanced:
+            self.audit.record(
+                event="onboarding.challenges_selected",
+                entity_type="onboarding_profile",
+                entity_id=profile.id,
+                user_id=profile.user_id,
+                actor=actor,
+                # The bounded enum values themselves (never free text) - this is what
+                # answers "which challenge categories are most common", not just how many.
+                context={
+                    "challenges": [challenge.value for challenge in challenges],
+                    "count": len(challenges),
+                },
+            )
         return profile
 
     @staticmethod
@@ -314,19 +369,20 @@ class OnboardingService:
 
         profile.future_you_statement = cleaned
         profile.pride_statement = cleaned_pride
-        self._advance(profile, OnboardingStage.GOAL)
+        advanced = self._advance(profile, OnboardingStage.GOAL)
         await self.session.flush()
 
         # Deliberately not logging the free text itself - length only, the same
         # discipline ReflectionService applies to reflection bodies.
-        self.audit.record(
-            event="onboarding.future_you_completed",
-            entity_type="onboarding_profile",
-            entity_id=profile.id,
-            user_id=profile.user_id,
-            actor=actor,
-            context={"length": len(cleaned), "has_pride_statement": cleaned_pride is not None},
-        )
+        if advanced:
+            self.audit.record(
+                event="onboarding.future_you_completed",
+                entity_type="onboarding_profile",
+                entity_id=profile.id,
+                user_id=profile.user_id,
+                actor=actor,
+                context={"length": len(cleaned), "has_pride_statement": cleaned_pride is not None},
+            )
         return profile
 
     # ------------------------------------------------------------------ #
@@ -410,6 +466,16 @@ class OnboardingService:
                 actor=actor,
                 context={"goal_id": str(goal_id)},
             )
+            # In this flow, having a goal *is* the doorway into action setup - there is
+            # no separate "viewed the actions step" signal without frontend telemetry,
+            # so this is the funnel's best available proxy for "action setup started".
+            self.audit.record(
+                event="onboarding.action_setup_started",
+                entity_type="onboarding_profile",
+                entity_id=profile.id,
+                user_id=profile.user_id,
+                actor=actor,
+            )
         return profile
 
     # ------------------------------------------------------------------ #
@@ -476,6 +542,17 @@ class OnboardingService:
         for action_payload in action_payloads:
             action = await self.action_service.create_action(goal, action_payload, actor=actor)
             created.append(action)
+            # One funnel event per action, not just the batch total below - this is
+            # what lets "how many users create at least 3 actions" be a plain
+            # `count(*) >= 3 group by user_id`, rather than trusting a count field.
+            self.audit.record(
+                event="onboarding.action_created",
+                entity_type="action",
+                entity_id=action.id,
+                user_id=profile.user_id,
+                actor=actor,
+                context={"goal_id": str(goal.id)},
+            )
 
         await self.mark_actions_ready(profile, len(created), actor=actor)
         return created, True

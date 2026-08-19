@@ -10,6 +10,15 @@ Three rules drive everything in this module.
 3. **Metrics recompute in the same transaction.** When this function returns, the log and
    the daily/weekly metric rows it affects are consistent — or nothing was written at all.
    No background worker, no eventual consistency.
+
+`create_log` also emits the last two events of the onboarding funnel -
+``onboarding.first_checkin_started`` / ``onboarding.first_checkin_completed`` - the same
+`AuditService` every other funnel milestone in `app/services/onboarding_service.py` uses.
+There is no separate "first check-in" endpoint (Phase 5 deliberately reuses this one
+ordinary write path), so this is the one place that pair can be observed: "started" fires
+once, the first time a user with zero prior logs attempts a write (regardless of whether
+it succeeds), and "completed" fires alongside it only if the write actually commits -
+letting a failed or abandoned first attempt read differently from a real first check-in.
 """
 
 from __future__ import annotations
@@ -145,6 +154,24 @@ class ActionLogService:
         if action.deleted_at is not None:
             raise ValidationError("This action has been deleted and can no longer be logged.")
 
+        # --- First-check-in funnel signal --------------------------------
+        # `include_superseded=True` so a corrected first log still counts as having
+        # checked in at all. Recorded here - once the caller's own action is confirmed
+        # to exist, but *before* the business-rule validation just below - so a
+        # genuine first attempt that a user gets wrong (e.g. "partial" on a binary
+        # action) still reads as an attempted-but-incomplete first check-in rather
+        # than vanishing from the funnel; a request against an action id the caller
+        # never owned (404, above) never counts as an attempt at all.
+        is_first_checkin = await self.repo.count_for_user(user.id, include_superseded=True) == 0
+        if is_first_checkin:
+            self.audit.record(
+                event="onboarding.first_checkin_started",
+                entity_type="action",
+                entity_id=action.id,
+                user_id=user.id,
+                actor=actor,
+            )
+
         local_date = self.resolve_local_date(user, payload.local_date, now=now)
         self._validate_against_action(action, payload, local_date)
 
@@ -215,6 +242,18 @@ class ActionLogService:
                 "superseded_log_id": str(superseded_id) if superseded_id else None,
             },
         )
+        if is_first_checkin:
+            # `is_first_checkin` was computed before this write - a corrected log for
+            # the very first day can never be `superseded_id` here (superseding needs a
+            # prior row, and by definition none existed), so this always pairs with a
+            # freshly created `action_log.created` above, never a correction.
+            self.audit.record(
+                event="onboarding.first_checkin_completed",
+                entity_type="action_log",
+                entity_id=new_log.id,
+                user_id=user.id,
+                actor=actor,
+            )
 
         return ActionLogWriteResult(
             log=new_log,
