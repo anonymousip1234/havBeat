@@ -17,6 +17,8 @@ async function registerAndSignIn(page: import("@playwright/test").Page): Promise
   await page.getByLabel("Email").fill(email);
   await page.getByLabel("Password").fill(PASSWORD);
   await page.getByRole("button", { name: /create account/i }).click();
+  // Registration lands on the real onboarding wizard (see onboarding.spec.ts) — this
+  // spec deliberately does not complete it, since the dashboard is reachable regardless.
   await expect(page).toHaveURL(/\/onboarding$/);
 }
 

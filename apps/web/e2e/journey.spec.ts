@@ -33,16 +33,18 @@ test("register, sign in, create a goal, and see it everywhere", async ({ page })
   await page.getByLabel("Password").fill(PASSWORD);
   await page.getByRole("button", { name: /create account/i }).click();
 
-  // Registration lands on onboarding, which exists but is honestly a stub.
+  // Registration lands on the real onboarding wizard (see onboarding.spec.ts for its
+  // own dedicated coverage) — this journey deliberately does not complete it, to prove
+  // onboarding is optional groundwork rather than a gate on the rest of the app.
   await expect(page).toHaveURL(/\/onboarding$/);
-  await expect(page.getByText(/coming soon/i)).toBeVisible();
+  await expect(page.getByRole("heading", { name: /what best describes you/i })).toBeVisible();
 
   // The token must never be readable by page scripts.
   const cookieNames = await page.evaluate(() => document.cookie);
   expect(cookieNames).not.toContain("hb_at");
   expect(cookieNames).not.toContain("hb_rt");
 
-  // --- Empty state is honest ----------------------------------------------
+  // --- Empty state is honest, and reachable without finishing onboarding --------------
   await page.goto("/goals");
   await expect(page.getByText("You haven't created a goal yet")).toBeVisible();
 

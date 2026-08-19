@@ -749,6 +749,41 @@ async def test_create_onboarding_actions_enforces_the_3_to_7_rule(
         )
 
 
+async def test_create_onboarding_actions_rejects_an_eighth_action(
+    db_session: AsyncSession,
+) -> None:
+    """The product-checklist "attempted 8th action" case: one over the 7 maximum is
+    rejected with the friendly upper-bound message, and nothing is written.
+    """
+    user = await create_user(db_session)
+    service, profile = await _profile_with_goal(db_session, user)
+
+    items = [OnboardingActionItem(title=f"Action {i}") for i in range(8)]
+
+    with pytest.raises(ValidationError, match="at most"):
+        await service.create_onboarding_actions(profile, user, items)
+
+    _remaining, total = await service.action_service.list_actions_for_goal(
+        profile.primary_goal_id, user.id, params=PageParams(limit=50, offset=0)
+    )
+    assert total == 0
+    assert profile.current_stage is OnboardingStage.ACTIONS
+
+
+async def test_create_onboarding_actions_accepts_exactly_seven(
+    db_session: AsyncSession,
+) -> None:
+    """The other edge of the same boundary: exactly 7 (not 8) succeeds."""
+    user = await create_user(db_session)
+    service, profile = await _profile_with_goal(db_session, user)
+
+    items = [OnboardingActionItem(title=f"Action {i}") for i in range(7)]
+    actions, created = await service.create_onboarding_actions(profile, user, items)
+
+    assert created is True
+    assert len(actions) == 7
+
+
 async def test_create_onboarding_actions_is_idempotent_on_retry(
     db_session: AsyncSession,
 ) -> None:
