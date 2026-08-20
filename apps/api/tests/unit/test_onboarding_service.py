@@ -9,7 +9,7 @@ test_onboarding_api.py covers the same guarantees at the HTTP boundary.
 
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -677,7 +677,11 @@ async def test_create_primary_goal_translates_invalid_combination_to_validation_
     user = await create_user(db_session)
     service = OnboardingService(db_session)
     profile = await service.get_or_create_profile(user.id)
-    yesterday = date.today() - timedelta(days=1)
+    # UTC-anchored, not `date.today()` (local wall-clock date): `create_user` defaults to
+    # timezone "UTC", and the primary goal's start_date is resolved server-side from that
+    # same UTC clock — a local date one day ahead of UTC would make `yesterday` collide
+    # with "today" instead of being strictly before it.
+    yesterday = datetime.now(UTC).date() - timedelta(days=1)
 
     with pytest.raises(ValidationError):
         await service.create_primary_goal(

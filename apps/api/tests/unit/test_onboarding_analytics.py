@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from datetime import date, timedelta
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -306,7 +306,11 @@ async def test_first_checkin_started_and_completed_fire_once_for_the_very_first_
     db_session: AsyncSession,
 ) -> None:
     user = await create_user(db_session)
-    goal = await create_goal(db_session, user, start_date=date.today() - timedelta(days=5))
+    # UTC-anchored, not `date.today()` (local wall-clock date): `create_user` defaults to
+    # timezone "UTC", so this must match exactly what the server resolves as "today" — the
+    # host machine's local date can disagree with UTC's for part of every day.
+    today = datetime.now(UTC).date()
+    goal = await create_goal(db_session, user, start_date=today - timedelta(days=5))
     action = await create_action(db_session, goal)
     service = ActionLogService(db_session)
 
@@ -339,15 +343,18 @@ async def test_first_checkin_started_without_completed_on_a_failed_first_attempt
     """A genuine first attempt that fails validation (e.g. logging before the action
     even started) is a real "started but abandoned" data point, not a silent no-op."""
     user = await create_user(db_session)
-    goal = await create_goal(db_session, user, start_date=date.today() + timedelta(days=10))
-    action = await create_action(db_session, goal, start_date=date.today() + timedelta(days=10))
+    # UTC-anchored, matching `create_user`'s default timezone — see the comment on the
+    # previous test.
+    today = datetime.now(UTC).date()
+    goal = await create_goal(db_session, user, start_date=today + timedelta(days=10))
+    action = await create_action(db_session, goal, start_date=today + timedelta(days=10))
     service = ActionLogService(db_session)
 
     with pytest.raises(ValidationError, match="does not start until"):
         await service.create_log(
             user,
             ActionLogCreate(
-                action_id=action.id, status=ActionLogStatus.COMPLETED, local_date=date.today()
+                action_id=action.id, status=ActionLogStatus.COMPLETED, local_date=today
             ),
             idempotency_key=f"idem-{uuid.uuid4().hex}",
         )
@@ -380,7 +387,9 @@ async def test_idempotency_key_replay_of_the_first_checkin_does_not_refire(
     db_session: AsyncSession,
 ) -> None:
     user = await create_user(db_session)
-    goal = await create_goal(db_session, user, start_date=date.today() - timedelta(days=5))
+    goal = await create_goal(
+        db_session, user, start_date=datetime.now(UTC).date() - timedelta(days=5)
+    )
     action = await create_action(db_session, goal)
     service = ActionLogService(db_session)
     same_key = f"idem-{uuid.uuid4().hex}"

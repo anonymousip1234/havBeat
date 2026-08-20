@@ -25,7 +25,14 @@ export function MomentumCard({
 }) {
   return (
     <Card className="relative overflow-hidden">
-      <div className="pointer-events-none absolute inset-x-0 -top-24 h-40 bg-gradient-future opacity-[0.09]" />
+      {/* Decorative header glow only — must stay clear of CardContent below it. It used
+          to be `-top-24 h-40` (bottom edge ~64px into the card), which put its hard,
+          unmasked edge partway through the momentum ring's top arc (the ring starts
+          right after the header, ~56-57px in) and read as the ring being clipped/
+          overlapped. `h-28` keeps its box within the header, and the mask fades it to
+          fully transparent well before even that, so there is no hard seam to land on
+          anything, ring or otherwise. */}
+      <div className="pointer-events-none absolute inset-x-0 -top-24 h-28 bg-gradient-future opacity-[0.09] [mask-image:linear-gradient(to_bottom,black,transparent)]" />
       <CardHeader className="relative">
         <CardTitle>Momentum</CardTitle>
       </CardHeader>

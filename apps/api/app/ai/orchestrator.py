@@ -249,12 +249,12 @@ class Orchestrator:
                 transcript.append(
                     LLMMessage(
                         role="assistant",
-                        content=json.dumps(
-                            [
-                                {"name": call.name, "arguments": call.arguments}
-                                for call in response.tool_calls
-                            ]
-                        ),
+                        # Carries the model's own tool-call ids via `tool_calls` (not
+                        # flattened into `content`) so a provider that requires strict
+                        # tool-call/tool-result threading can replay this message
+                        # correctly — see `LLMMessage.tool_calls`'s docstring.
+                        content="",
+                        tool_calls=list(response.tool_calls),
                     )
                 )
                 for call in response.tool_calls:

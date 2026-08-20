@@ -14,6 +14,7 @@ Two implementations:
 
 from __future__ import annotations
 
+import copy
 import json
 import re
 import uuid
@@ -35,12 +36,24 @@ logger = get_logger(__name__)
 
 @dataclass(slots=True)
 class LLMMessage:
-    """One message in the provider-facing transcript."""
+    """One message in the provider-facing transcript.
+
+    ``tool_calls`` is only meaningful on a ``role="assistant"`` message that itself
+    requested tool calls: it must carry the *exact* ids the model issued for them, so a
+    provider that requires strict tool-call/tool-result threading (OpenAI/Azure OpenAI:
+    every ``role="tool"`` message must follow an assistant message whose own
+    ``tool_calls`` array contains a matching id) can reconstruct that assistant message
+    correctly on replay. Losing these ids by flattening them into `content` as free text
+    — which is invisible to :class:`MockLLMProvider` (it never re-validates message
+    shape) but rejected outright by the real API — is exactly the bug this field exists
+    to prevent; see :meth:`AzureOpenAIProvider._to_wire`.
+    """
 
     role: str  # system | user | assistant | tool
     content: str
     tool_call_id: str | None = None
     tool_name: str | None = None
+    tool_calls: list[LLMToolCall] | None = None
 
 
 @dataclass(slots=True)
@@ -670,21 +683,44 @@ class AzureOpenAIProvider:
             "temperature": temperature,
         }
         if tools:
+            # `strict: true` here too, alongside `response_format` below — OpenAI/Azure's
+            # documented pairing for Structured Outputs + function calling. Leaving tool
+            # definitions non-strict while the response format is strict is exactly the
+            # combination that produced an indecisive tool-calling loop in live testing
+            # (the model never converged on a final answer, exhausting every iteration of
+            # the budget on more tool calls instead) — this and `_strict_schema` together
+            # resolved it.
             kwargs["tools"] = [
                 {
                     "type": "function",
                     "function": {
                         "name": spec.name,
                         "description": spec.description,
-                        "parameters": spec.parameters,
+                        "strict": True,
+                        "parameters": _strict_schema(spec.parameters),
                     },
                 }
                 for spec in tools
             ]
             kwargs["tool_choice"] = "auto"
         if response_schema is not None:
-            # Ask for strict JSON so the validation step has something parseable.
-            kwargs["response_format"] = {"type": "json_object"}
+            # Real Structured Outputs, not just "some JSON" — `json_object` mode only
+            # guarantees syntactically valid JSON, never conformance to our actual field
+            # names/shapes, which the model would otherwise have to infer purely from the
+            # system prompt's prose. Against a real model that gap is a genuine reliability
+            # problem (confirmed live: gpt-4o-mini invented its own field names under plain
+            # `json_object` mode and failed schema validation on both the original attempt
+            # and the one corrective retry). `strict: true` makes the API itself enforce
+            # the schema server-side, so a syntactically-valid-but-wrong-shape response
+            # should no longer reach our validator at all.
+            kwargs["response_format"] = {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": _schema_name(response_schema),
+                    "strict": True,
+                    "schema": _strict_schema(response_schema),
+                },
+            }
 
         try:
             completion = await self._client.chat.completions.create(**kwargs)
@@ -723,7 +759,78 @@ class AzureOpenAIProvider:
                 "content": message.content,
                 "tool_call_id": message.tool_call_id or "unknown",
             }
+        if message.role == "assistant" and message.tool_calls:
+            # The assistant's own tool-call request, replayed with its *original* ids so
+            # the `role="tool"` messages that follow (each carrying one of those ids as
+            # `tool_call_id`) satisfy the API's required threading. `content` is `None`
+            # here to match the shape a real tool-calling completion returns (content and
+            # tool_calls are mutually exclusive on that message).
+            return {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": call.id,
+                        "type": "function",
+                        "function": {
+                            "name": call.name,
+                            "arguments": json.dumps(call.arguments),
+                        },
+                    }
+                    for call in message.tool_calls
+                ],
+            }
         return {"role": message.role, "content": message.content}
+
+
+# --------------------------------------------------------------------------- #
+# Structured Outputs (strict JSON Schema) support
+# --------------------------------------------------------------------------- #
+
+_SCHEMA_NAME_RE = re.compile(r"[^a-zA-Z0-9_-]")
+
+
+def _schema_name(schema: dict[str, Any]) -> str:
+    """A `json_schema.name` the API will accept (``^[a-zA-Z0-9_-]+$``).
+
+    Pydantic's ``model_json_schema()`` always includes the model's own class name as
+    ``title`` (e.g. ``"ChatAnswerOutput"``), which already satisfies that pattern; the
+    substitution below only guards against a schema built some other way.
+    """
+    title = schema.get("title") or "response"
+    return _SCHEMA_NAME_RE.sub("_", title)
+
+
+def _strict_schema(schema: dict[str, Any]) -> dict[str, Any]:
+    """Tighten a Pydantic v2 JSON Schema into OpenAI/Azure Structured Outputs' strict
+    form, without needing the originating Pydantic model.
+
+    Strict mode requires **every** property of **every** object node — top-level and
+    nested, via ``$defs`` — to appear in that node's ``required`` list, including ones
+    Pydantic considers optional (it only lists fields *without* a default there).
+    Optionality still round-trips correctly because every optional field in
+    ``app.ai.schemas`` is already typed ``X | None``, which Pydantic already renders as
+    an ``anyOf`` union with ``null`` — strict mode only needs the key to be *present*
+    (as `null` when unset), never that it holds a non-null value. ``additionalProperties:
+    false`` is normally already present here too (every ``AIBase`` subclass sets
+    ``extra="forbid"``), but is set defensively in case a schema without that config
+    ever reaches this function.
+    """
+    tightened = copy.deepcopy(schema)
+
+    def _tighten(node: Any) -> None:
+        if isinstance(node, dict):
+            if node.get("type") == "object" and "properties" in node:
+                node["required"] = list(node["properties"].keys())
+                node.setdefault("additionalProperties", False)
+            for value in node.values():
+                _tighten(value)
+        elif isinstance(node, list):
+            for item in node:
+                _tighten(item)
+
+    _tighten(tightened)
+    return tightened
 
 
 # --------------------------------------------------------------------------- #

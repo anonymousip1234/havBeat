@@ -17,7 +17,7 @@ codebase already uses for historical backfills) turns those rows into the
 from __future__ import annotations
 
 import uuid
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
 import pytest
@@ -201,7 +201,7 @@ async def test_calendar_month_report_incomplete_month_excludes_future_days(
     """A month that has not fully elapsed yet: only the days up to `today_local` count,
     even though the month's own bounds span the whole month."""
     user.timezone = "UTC"
-    today = date.today()
+    today = datetime.now(UTC).date()
     month_start, month_end = calendar_month_bounds(today)
     goal = await create_goal(db_session, user, start_date=month_start)
     action = await create_action(db_session, goal, start_date=month_start)
@@ -270,7 +270,7 @@ async def test_goal_period_report_open_ended_goal_uses_today_as_end(
     db_session: AsyncSession, user: User
 ) -> None:
     user.timezone = "UTC"
-    start = date.today() - timedelta(days=5)
+    start = datetime.now(UTC).date() - timedelta(days=5)
     goal = await create_goal(db_session, user, start_date=start, target_date=None)
     await create_action(db_session, goal, start_date=start)
 
@@ -278,7 +278,7 @@ async def test_goal_period_report_open_ended_goal_uses_today_as_end(
         goal_id=goal.id, user_id=user.id, timezone_name="UTC"
     )
     assert report.period_start == start
-    assert report.period_end == date.today()
+    assert report.period_end == datetime.now(UTC).date()
 
 
 # --------------------------------------------------------------------------- #
@@ -294,8 +294,8 @@ async def test_monthly_report_rejects_an_invalid_period_kind(
         await MetricsService(db_session).monthly_report(
             goal_id=goal.id,
             user_id=user.id,
-            period_start=date.today() - timedelta(days=5),
-            period_end=date.today(),
+            period_start=datetime.now(UTC).date() - timedelta(days=5),
+            period_end=datetime.now(UTC).date(),
             period_kind="quarterly",  # not a real period kind
             timezone_name="UTC",
         )
@@ -307,8 +307,8 @@ async def test_monthly_report_never_silently_mixes_calendar_and_goal_period(
     """The same underlying goal, reported both ways, must carry an explicit and
     differing `period_kind` - never inferred, never defaulted from one to the other."""
     user.timezone = "UTC"
-    start = date.today() - timedelta(days=10)
-    target = date.today() + timedelta(days=10)
+    start = datetime.now(UTC).date() - timedelta(days=10)
+    target = datetime.now(UTC).date() + timedelta(days=10)
     goal = await create_goal(db_session, user, start_date=start, target_date=target)
 
     metrics = MetricsService(db_session)

@@ -231,10 +231,17 @@ def _trend_section(month: MonthSnapshot) -> TrendSection:
     """The TREND panel: the month's first (up to) four weeks, and the percentage-point
     change between the last of those shown and Week 1 — METRICS CONTRACT §18-20's
     "compared with Week 1" framing. `None` when fewer than two weeks are available at
-    all (a month that has barely started).
+    all (a month that has barely started), *or* when either endpoint week has no
+    achievement figure to compare (e.g. a brand-new goal: `weeks_in_range` still lists
+    every calendar week of the month regardless of whether the goal had any eligible
+    action yet, so a week-count check alone is not enough — see
+    `test_dashboard_new_goal_has_no_fabricated_data`). Never a `TrendPoint` whose figures
+    are all `None`: that would fabricate the *presence* of a comparison where none
+    exists, the same "absence is not failure" rule every other field in this module
+    follows.
     """
     weeks = month.weeks[:4]
-    if len(weeks) < 2:
+    if len(weeks) < 2 or weeks[-1].achievement is None or weeks[0].achievement is None:
         return TrendSection(weeks=weeks, change=None)
     trend = compute_trend(weeks[-1].achievement, weeks[0].achievement)
     return TrendSection(weeks=weeks, change=_trend_point(trend))

@@ -11,7 +11,7 @@ override (like `DashboardService`, unlike `ScoringService`'s `recompute_*` metho
 from __future__ import annotations
 
 import uuid
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
 import pytest
@@ -26,7 +26,11 @@ from tests.conftest import create_action, create_goal
 
 pytestmark = pytest.mark.integration
 
-TODAY = date.today()
+# UTC-anchored, not `date.today()` (local wall-clock date): every test in this file
+# sets `user.timezone = "UTC"`, so this must match exactly what the server resolves as
+# "today" via `current_local_date` — the host machine's local date can disagree with
+# UTC's for part of every day, which otherwise makes boundary-sensitive assertions flake.
+TODAY = datetime.now(UTC).date()
 WEEK_START = week_start_for(TODAY)
 PREVIOUS_WEEK_START = WEEK_START - timedelta(days=7)
 
@@ -52,40 +56,53 @@ async def insert_completed_log(
 async def test_weekly_intelligence_matches_the_example_shape(
     db_session: AsyncSession, user: User
 ) -> None:
-    """The exact fields the phase brief's example JSON names, all present and correct."""
+    """The exact fields the phase brief's example JSON names, all present and correct.
+
+    Targets the most recently *fully elapsed* ISO week (``TARGET_WEEK_START``, one week
+    before the real current week) rather than the real current week, and requests it
+    explicitly via ``week_start=``. `action_period_breakdown` correctly excludes
+    not-yet-elapsed days from every count (a future day has no defined state), so a
+    "this week" scenario asserting an exact 6/7-vs-7/7 tie-break would only actually see
+    all 7 of "this week"'s days once the suite happens to run on or after that week's
+    Sunday — flaking on every other day it runs. A week that has already fully elapsed is
+    deterministic regardless of which day of the week the suite runs on.
+    """
     user.timezone = "UTC"
-    goal = await create_goal(db_session, user, start_date=PREVIOUS_WEEK_START)
-    strong = await create_action(db_session, goal, start_date=PREVIOUS_WEEK_START, title="Strong")
-    weak = await create_action(db_session, goal, start_date=PREVIOUS_WEEK_START, title="Weak")
+    target_week_start = WEEK_START - timedelta(days=7)
+    comparison_week_start = target_week_start - timedelta(days=7)
+
+    goal = await create_goal(db_session, user, start_date=comparison_week_start)
+    strong = await create_action(db_session, goal, start_date=comparison_week_start, title="Strong")
+    weak = await create_action(db_session, goal, start_date=comparison_week_start, title="Weak")
 
     scoring = ScoringService(db_session)
     # Strong: fully completed both weeks (stable at 100%, not "improving").
-    for week_start in (PREVIOUS_WEEK_START, WEEK_START):
+    for week_start in (comparison_week_start, target_week_start):
         for offset in range(7):
             await insert_completed_log(
                 db_session, user, strong.id, goal.id, on=week_start + timedelta(days=offset)
             )
-    # Weak: 1/7 last week, 6/7 this week -> clearly improving.
-    await insert_completed_log(db_session, user, weak.id, goal.id, on=PREVIOUS_WEEK_START)
+    # Weak: 1/7 the comparison week, 6/7 the target week -> clearly improving.
+    await insert_completed_log(db_session, user, weak.id, goal.id, on=comparison_week_start)
     for offset in range(6):
         await insert_completed_log(
-            db_session, user, weak.id, goal.id, on=WEEK_START + timedelta(days=offset)
+            db_session, user, weak.id, goal.id, on=target_week_start + timedelta(days=offset)
         )
     await scoring.recompute_range(
         goal_id=goal.id,
         user_id=user.id,
-        start=PREVIOUS_WEEK_START,
-        end=WEEK_START + timedelta(days=6),
+        start=comparison_week_start,
+        end=target_week_start + timedelta(days=6),
         timezone_name="UTC",
     )
 
     intelligence = await WeeklyIntelligenceService(db_session).weekly_intelligence(
-        goal=goal, user_id=user.id, timezone_name="UTC"
+        goal=goal, user_id=user.id, timezone_name="UTC", week_start=target_week_start
     )
 
     assert intelligence.goal_id == goal.id
-    assert intelligence.period_start == WEEK_START
-    assert intelligence.period_end == WEEK_START + timedelta(days=6)
+    assert intelligence.period_start == target_week_start
+    assert intelligence.period_end == target_week_start + timedelta(days=6)
     assert intelligence.has_data is True
     assert intelligence.overall_completion_rate is not None
     assert intelligence.net_action_score is not None

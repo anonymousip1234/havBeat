@@ -229,7 +229,11 @@ async def test_logs_for_different_days_coexist(db_session: AsyncSession, user: U
     goal = await create_goal(db_session, user)
     action = await create_action(db_session, goal)
     service = ActionLogService(db_session)
-    today = date.today()
+    # UTC-anchored, not `date.today()` (local wall-clock date): the user's timezone is
+    # UTC above, so it must match exactly what the server resolves as "today" — using the
+    # host machine's local date would flake whenever local and UTC dates disagree (e.g. a
+    # UTC+ timezone shortly after local midnight but before UTC midnight).
+    today = datetime.now(UTC).date()
 
     await service.create_log(
         user,
@@ -452,7 +456,7 @@ async def test_logging_before_the_action_starts_is_rejected(
     db_session: AsyncSession, user: User
 ) -> None:
     user.timezone = "UTC"
-    today = date.today()
+    today = datetime.now(UTC).date()
     goal = await create_goal(db_session, user, start_date=today - timedelta(days=10))
     action = await create_action(db_session, goal, start_date=today)
     service = ActionLogService(db_session)
@@ -473,7 +477,7 @@ async def test_logging_after_the_action_ended_is_rejected(
     db_session: AsyncSession, user: User
 ) -> None:
     user.timezone = "UTC"
-    today = date.today()
+    today = datetime.now(UTC).date()
     goal = await create_goal(db_session, user, start_date=today - timedelta(days=20))
     action = await create_action(
         db_session, goal, start_date=today - timedelta(days=20), end_date=today - timedelta(days=5)

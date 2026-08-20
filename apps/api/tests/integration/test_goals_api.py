@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import uuid
-from datetime import date, timedelta
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from httpx import AsyncClient
 
 pytestmark = pytest.mark.integration
 
-TODAY = date.today()
+# UTC-anchored, not `date.today()` (local wall-clock date): every test in this file
+# sets `user.timezone = "UTC"`, so this must match exactly what the server resolves as
+# "today" via `current_local_date` — the host machine's local date can disagree with
+# UTC's for part of every day, which otherwise makes boundary-sensitive assertions flake.
+TODAY = datetime.now(UTC).date()
 
 
 def goal_body(**overrides: object) -> dict[str, object]:
