@@ -6,7 +6,11 @@ import { loginUser, registerUser } from "@/lib/api/auth";
 import { isApiError } from "@/lib/api/errors";
 import { applyAuthCookies } from "@/lib/auth/cookies";
 
-import { fieldErrorsFromDetails, type FormState } from "./types";
+import { composeErrorMessage, fieldErrorsFromDetails, type FormState } from "./types";
+
+// Field names each form renders a `<FieldError>` for — see composeErrorMessage's doc.
+const LOGIN_FIELDS = ["email", "password"] as const;
+const REGISTER_FIELDS = ["display_name", "email", "password"] as const;
 
 export async function loginAction(_prev: FormState, formData: FormData): Promise<FormState> {
   const email = String(formData.get("email") ?? "");
@@ -18,11 +22,12 @@ export async function loginAction(_prev: FormState, formData: FormData): Promise
     await applyAuthCookies(auth.tokens);
   } catch (error) {
     if (isApiError(error)) {
+      const fieldErrors = fieldErrorsFromDetails(error.details);
       return {
         status: "error",
-        message: error.message,
+        message: composeErrorMessage(error.message, fieldErrors, LOGIN_FIELDS),
         correlationId: error.correlationId,
-        fieldErrors: fieldErrorsFromDetails(error.details),
+        fieldErrors,
       };
     }
     return { status: "error", message: "Something went wrong. Please try again." };
@@ -48,11 +53,12 @@ export async function registerAction(_prev: FormState, formData: FormData): Prom
     await applyAuthCookies(auth.tokens);
   } catch (error) {
     if (isApiError(error)) {
+      const fieldErrors = fieldErrorsFromDetails(error.details);
       return {
         status: "error",
-        message: error.message,
+        message: composeErrorMessage(error.message, fieldErrors, REGISTER_FIELDS),
         correlationId: error.correlationId,
-        fieldErrors: fieldErrorsFromDetails(error.details),
+        fieldErrors,
       };
     }
     return { status: "error", message: "Something went wrong. Please try again." };

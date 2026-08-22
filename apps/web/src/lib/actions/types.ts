@@ -32,3 +32,27 @@ export function fieldErrorsFromDetails(details: unknown): Record<string, string>
   }
   return Object.keys(out).length > 0 ? out : undefined;
 }
+
+/**
+ * Folds any field error that has nowhere to render inline onto the top-level banner
+ * message, so it's never silently lost.
+ *
+ * A field error only reaches the user if the form renders a `<FieldError>` for that exact
+ * field name — forms with no visible input for a field (e.g. `timezone`, auto-detected into
+ * a hidden input on `RegisterForm`) have nothing to show it under, so without this it just
+ * disappears behind a generic "One or more fields were invalid." `handledFields` lists the
+ * field names the calling form *does* render inline, so those aren't duplicated here.
+ */
+export function composeErrorMessage(
+  baseMessage: string,
+  fieldErrors: Record<string, string> | undefined,
+  handledFields: readonly string[],
+): string {
+  if (!fieldErrors) return baseMessage;
+
+  const unhandled = Object.entries(fieldErrors).filter(([field]) => !handledFields.includes(field));
+  if (unhandled.length === 0) return baseMessage;
+
+  const extra = unhandled.map(([field, message]) => `${field}: ${message}`).join(" ");
+  return `${baseMessage} ${extra}`;
+}

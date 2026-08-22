@@ -6,7 +6,11 @@ import { createGoal, updateGoal } from "@/lib/api/goals";
 import { isApiError } from "@/lib/api/errors";
 import type { GoalStatus } from "@/lib/api/types";
 
-import { fieldErrorsFromDetails, type FormState } from "./types";
+import { composeErrorMessage, fieldErrorsFromDetails, type FormState } from "./types";
+
+// Field names GoalForm renders a `<FieldError>` for (both create and edit modes) — see
+// composeErrorMessage's doc.
+const GOAL_FIELDS = ["title", "description", "start_date", "target_date", "status"] as const;
 
 function readGoalFields(formData: FormData) {
   return {
@@ -31,11 +35,12 @@ export async function createGoalAction(_prev: FormState, formData: FormData): Pr
     });
   } catch (error) {
     if (isApiError(error)) {
+      const fieldErrors = fieldErrorsFromDetails(error.details);
       return {
         status: "error",
-        message: error.message,
+        message: composeErrorMessage(error.message, fieldErrors, GOAL_FIELDS),
         correlationId: error.correlationId,
-        fieldErrors: fieldErrorsFromDetails(error.details),
+        fieldErrors,
       };
     }
     return { status: "error", message: "Something went wrong. Please try again." };
@@ -58,11 +63,12 @@ export async function updateGoalAction(_prev: FormState, formData: FormData): Pr
     });
   } catch (error) {
     if (isApiError(error)) {
+      const fieldErrors = fieldErrorsFromDetails(error.details);
       return {
         status: "error",
-        message: error.message,
+        message: composeErrorMessage(error.message, fieldErrors, GOAL_FIELDS),
         correlationId: error.correlationId,
-        fieldErrors: fieldErrorsFromDetails(error.details),
+        fieldErrors,
       };
     }
     return { status: "error", message: "Something went wrong. Please try again." };
