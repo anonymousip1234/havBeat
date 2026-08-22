@@ -16,10 +16,15 @@ dependencies = [
     "python-jose[cryptography]>=3.3",
     "bcrypt>=4.1",
     "python-multipart>=0.0.9",
-    # zoneinfo (used throughout scoring/action-log local_date logic) reads the IANA
-    # tz database from the OS on Linux/macOS, but Windows ships none — this package
-    # is zoneinfo's documented fallback source and is a no-op import elsewhere.
-    "tzdata>=2024.1; sys_platform == 'win32'",
+    # zoneinfo (used throughout scoring/action-log local_date logic, and to validate
+    # every user's `timezone` field) reads the IANA tz database from the OS. Windows
+    # ships none at all. Linux images can have a *partial* tree too — e.g. Debian slim's
+    # tzdata package omits the legacy "backward" compatibility names (Asia/Calcutta,
+    # Asia/Rangoon, ...), which is exactly what browsers' `Intl.DateTimeFormat` still
+    # reports for some locales. zoneinfo's documented fallback for any key the OS
+    # doesn't have is this package's bundled (complete) copy, so it's unconditional
+    # rather than Windows-only — a no-op wherever the OS tree is already complete.
+    "tzdata>=2024.1",
 ]
 
 [project.optional-dependencies]
