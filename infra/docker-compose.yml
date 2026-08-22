@@ -10,7 +10,9 @@ services:
       POSTGRES_PASSWORD: havbeat
       POSTGRES_DB: havbeat
     ports:
-      - "5432:5432"
+      # Overridable in case something else on the host already owns 5432 (e.g. a native
+      # Postgres install used for non-Docker local dev): set POSTGRES_HOST_PORT before `up`.
+      - "${POSTGRES_HOST_PORT:-5432}:5432"
     volumes:
       - havbeat-pgdata:/var/lib/postgresql/data
     healthcheck:
