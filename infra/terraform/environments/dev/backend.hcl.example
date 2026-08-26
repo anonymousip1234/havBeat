@@ -1,0 +1,11 @@
+# Copy to backend.hcl (gitignored) after running the bootstrap root and reading its
+# `backend_config` output. Real subscription/tenant values are never committed.
+#
+# Usage: terraform init -backend-config=backend.hcl
+
+resource_group_name  = "rg-havbeat-tfstate"
+storage_account_name = "havbeattfstate"    # from `terraform output storage_account_name` in bootstrap/
+container_name       = "tfstate"
+key                  = "dev.terraform.tfstate"
+use_azuread_auth     = true
+# subscription_id     = "<only if targeting a non-default subscription>"

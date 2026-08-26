@@ -1,0 +1,81 @@
+name: terraform-ci
+
+on:
+  pull_request:
+    paths:
+      - "infra/terraform/**"
+      - ".github/workflows/terraform-ci.yml"
+  push:
+    branches: [main]
+    paths:
+      - "infra/terraform/**"
+      - ".github/workflows/terraform-ci.yml"
+
+# A newer push to the same PR supersedes an in-flight run.
+concurrency:
+  group: terraform-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Pinned to match every root's `required_version = "~> 1.15.0"` exactly.
+  TERRAFORM_VERSION: "1.15.8"
+
+jobs:
+  fmt:
+    name: terraform fmt
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+
+      # One pass over the whole tree — fmt has no per-root state, so this doesn't
+      # need the matrix below.
+      - name: terraform fmt -check
+        working-directory: infra/terraform
+        run: terraform fmt -recursive -check
+
+  validate:
+    name: terraform validate (${{ matrix.root }})
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        # Every independent root module in the tree. `modules/naming` is included
+        # even though nothing applies it directly — validating it here means a
+        # syntax error there is caught before it breaks whichever environment
+        # consumes it. `bootstrap` is included too: it's not applied by CI (see its
+        # own README — it's manually run, once, by a human), but its Terraform
+        # should still be validated on every change like everything else.
+        root:
+          - bootstrap
+          - modules/naming
+          - modules/resource-group
+          - modules/acr
+          - modules/network
+          - modules/postgres
+          - environments/dev
+          - environments/staging
+          - environments/prod
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+
+      # `-backend=false`: this job has no Azure credentials and must not attempt to
+      # reach the real remote-state backend. It only needs to resolve providers and
+      # check configuration syntax/types — exactly what `validate` requires.
+      - name: terraform init (no backend)
+        working-directory: infra/terraform/${{ matrix.root }}
+        run: terraform init -backend=false
+
+      - name: terraform validate
+        working-directory: infra/terraform/${{ matrix.root }}
+        run: terraform validate
+
+  # Deliberately no plan/apply job here. Provisioning is a later phase's concern,
+  # gated by real Azure credentials and (for prod) manual approval — see
+  # docs/infrastructure/terraform.md.

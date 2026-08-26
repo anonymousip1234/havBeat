@@ -97,6 +97,30 @@ Thumbs.db
 desktop.ini
 
 # ---------------------------------------------------------------------------
+# Terraform
+# ---------------------------------------------------------------------------
+# State is remote (Azure Storage). It must never be committed regardless — a local
+# state file appearing at all means something ran outside the intended backend.
+**/.terraform/
+*.tfstate
+*.tfstate.*
+.terraform.lock.hcl.bak
+crash.log
+crash.*.log
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+.terraformrc
+terraform.rc
+# Real values are environment-specific and injected at `init`/`plan` time, never
+# committed — the .example files alongside them are the checked-in templates.
+*.tfvars
+!*.tfvars.example
+backend.hcl
+!backend.hcl.example
+
+# ---------------------------------------------------------------------------
 # Local data / logs
 # ---------------------------------------------------------------------------
 *.log

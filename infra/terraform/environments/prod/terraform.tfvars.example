@@ -1,0 +1,10 @@
+# Copy to terraform.tfvars (gitignored). Defaults in variables.tf are sensible for
+# prod — override only what genuinely needs to differ.
+
+location         = "eastus"
+application_name = "havbeat"
+owner            = "havbeat"
+
+# additional_tags = {
+#   cost_center = "engineering"
+# }

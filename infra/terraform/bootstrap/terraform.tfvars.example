@@ -1,0 +1,7 @@
+# Copy to terraform.tfvars (gitignored) and adjust if needed. Defaults are fine for
+# a first run — nothing here is secret, but the file is still gitignored on principle
+# since *.tfvars always is (see ../../.gitignore).
+
+location              = "eastus"
+application_name       = "havbeat"
+state_container_name   = "tfstate"
