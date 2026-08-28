@@ -112,9 +112,16 @@ class LLMProvider(Protocol):
         messages: list[LLMMessage],
         tools: list[ToolSpec],
         response_schema: dict[str, Any] | None = None,
-        temperature: float = 0.2,
+        temperature: float | None = None,
     ) -> LLMResponse:
-        """One turn. Returns tool calls to execute, or final content to validate."""
+        """One turn. Returns tool calls to execute, or final content to validate.
+
+        ``temperature=None`` means "use the provider's own default" — never assume
+        every model accepts an explicit value. Discovered live, not from documentation:
+        newer models (e.g. gpt-5-mini) reject any explicit ``temperature`` other than
+        their own default (1) with a 400 ``unsupported_value`` error — see
+        :meth:`AzureOpenAIProvider.complete`.
+        """
         ...
 
 
@@ -165,8 +172,11 @@ class MockLLMProvider:
         messages: list[LLMMessage],
         tools: list[ToolSpec],
         response_schema: dict[str, Any] | None = None,
-        temperature: float = 0.2,
+        temperature: float | None = None,
     ) -> LLMResponse:
+        # temperature is unused here — MockLLMProvider's behaviour is a pure
+        # function of the transcript, never sampled — accepted only to satisfy
+        # the LLMProvider protocol.
         available = {spec.name for spec in tools}
         tool_results = [msg for msg in messages if msg.role == "tool"]
         latest_user = self._latest_user_text(messages)
@@ -703,14 +713,22 @@ class AzureOpenAIProvider:
         messages: list[LLMMessage],
         tools: list[ToolSpec],
         response_schema: dict[str, Any] | None = None,
-        temperature: float = 0.2,
+        temperature: float | None = None,
     ) -> LLMResponse:
         payload = [self._to_wire(message) for message in messages]
         kwargs: dict[str, Any] = {
             "model": self.model,
             "messages": payload,
-            "temperature": temperature,
         }
+        if temperature is not None:
+            # Omitted entirely, not defaulted to some fixed value, when the caller
+            # doesn't ask for one — discovered live: gpt-5-mini (and other newer
+            # models) reject any explicit temperature other than their own default
+            # (1) with a 400 "unsupported_value" error. Older models (gpt-4o family)
+            # do accept an explicit value here; this only sends one when a caller
+            # actually wants something other than whatever the selected model's own
+            # default happens to be.
+            kwargs["temperature"] = temperature
         if tools:
             # `strict: true` here too, alongside `response_format` below — OpenAI/Azure's
             # documented pairing for Structured Outputs + function calling. Leaving tool
