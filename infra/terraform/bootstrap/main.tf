@@ -2,6 +2,18 @@ provider "azurerm" {
   features {}
   # No credentials here — resolved from ARM_* environment variables or an active
   # `az login` session, same as every environment root. See ../README.md.
+
+  # Required because of `shared_access_key_enabled = false` below, not optional
+  # polish: with storage-account keys disabled, the provider's own post-create
+  # "wait for the Blob Service to become available" check (and every later data-
+  # plane operation against this storage account — creating the `tfstate`
+  # container, etc.) defaults to key-based auth unless told otherwise, and fails
+  # with `403 KeyBasedAuthenticationNotPermitted` the moment it tries. This tells
+  # the provider to authenticate to Storage data-plane operations as the same
+  # Azure AD identity already running `terraform apply` (a human's `az login`
+  # session), instead — see ../README.md for the RBAC role that identity needs
+  # for this to actually succeed, not just stop erroring at this specific step.
+  storage_use_azuread = true
 }
 
 # Deliberately NOT using ../modules/naming here: that module's `environment` variable
