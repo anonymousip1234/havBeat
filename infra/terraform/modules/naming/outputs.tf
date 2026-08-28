@@ -49,11 +49,17 @@ output "application_insights_name" {
   value = "appi-${local.base}"
 }
 
-output "managed_identity_name" {
-  value = "id-${local.base}"
+output "user_assigned_identity_name" {
+  description = "e.g. uai-havbeat-dev — not globally unique (resource-group-scoped, like the resource group and VNet names above), no suffix needed. User-assigned specifically (see modules/identity) — the prefix reflects that, not the generic \"managed identity\" umbrella term that also covers system-assigned."
+  value       = "uai-${local.base}"
 }
 
 output "virtual_network_name" {
   description = "e.g. vnet-havbeat-dev — not globally unique (resource-group-scoped), no suffix needed."
   value       = "vnet-${local.base}"
+}
+
+output "azure_openai_name" {
+  description = "Cognitive Services account name for the Azure OpenAI resource — 2-64 chars, alphanumeric and hyphens. Verified against Microsoft's own naming-rules reference: the ARM resource `name` itself is only resource-group-scoped, like virtual_network_name above — but this value is reused as the account's `custom_subdomain_name` too (see modules/azure-openai), and *that* attribute is what forms the endpoint hostname (https://<name>.openai.azure.com) and genuinely must be globally unique. Getting the suffix treatment here, same as key_vault_name, avoids tracking two different names for one resource."
+  value       = "${substr("aoai-${local.base}", 0, 64 - length(local.unique_suffix))}${local.unique_suffix}"
 }

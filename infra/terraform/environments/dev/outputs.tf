@@ -75,3 +75,70 @@ output "postgres_private_dns_zone_id" {
   description = "Null in dev — public access mode never creates one."
   value       = module.postgres.private_dns_zone_id
 }
+
+output "key_vault_id" {
+  value = module.key_vault.id
+}
+
+output "key_vault_name" {
+  value = module.key_vault.name
+}
+
+output "key_vault_uri" {
+  value = module.key_vault.uri
+}
+
+output "identity_id" {
+  description = "Pass to a future Container App's `identity.identity_ids`."
+  value       = module.identity.id
+}
+
+output "identity_name" {
+  value = module.identity.name
+}
+
+output "identity_client_id" {
+  description = "What a future Container App authenticates as at runtime (e.g. AZURE_CLIENT_ID) — see modules/identity/outputs.tf for how this differs from principal_id and id."
+  value       = module.identity.client_id
+}
+
+output "identity_principal_id" {
+  description = "Azure AD object ID granted Key Vault Secrets User (this vault only) and AcrPull (this registry only) below."
+  value       = module.identity.principal_id
+}
+
+# No value output for the secret itself — only its non-secret coordinates.
+# Whoever configures the deployed application reads the actual password from
+# Key Vault directly (`az keyvault secret show`, or the app's own Managed
+# Identity at runtime), never from `terraform output`.
+
+output "postgres_admin_password_secret_id" {
+  description = "Versioned Key Vault secret ID for the PostgreSQL administrator password — pass to whatever later reads it (e.g. a future Container App's Key Vault secret reference)."
+  value       = azurerm_key_vault_secret.postgres_admin_password.id
+}
+
+output "postgres_admin_password_secret_name" {
+  value = azurerm_key_vault_secret.postgres_admin_password.name
+}
+
+# No key/credential output for Azure OpenAI, ever — see modules/azure-openai's
+# own outputs.tf. Only non-secret configuration a future Container App (Phase
+# 6) and Phase 5C-3E's application migration will need.
+
+output "azure_openai_id" {
+  value = module.azure_openai.id
+}
+
+output "azure_openai_name" {
+  value = module.azure_openai.name
+}
+
+output "azure_openai_endpoint" {
+  description = "Configuration, not a secret — the future AZURE_OPENAI_ENDPOINT value."
+  value       = module.azure_openai.endpoint
+}
+
+output "azure_openai_deployment_name" {
+  description = "The future AZURE_OPENAI_DEPLOYMENT value."
+  value       = module.azure_openai.deployment_name
+}

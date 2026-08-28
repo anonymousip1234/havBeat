@@ -37,15 +37,25 @@ infra/terraform/
 │   ├── acr/                    Phase 3: one azurerm_container_registry, admin disabled
 │   ├── network/                Phase 4A: one VNet, two subnets — no NSGs, no delegation
 │   │                            on the Container Apps subnet yet (see below)
-│   └── postgres/                Phase 4B: one Flexible Server, one database, and
-│                                 (staging/prod only) the private DNS zone + VNet
-│                                 link its private access mode needs
+│   ├── postgres/                Phase 4B: one Flexible Server, one database, and
+│   │                             (staging/prod only) the private DNS zone + VNet
+│   │                             link its private access mode needs
+│   ├── key-vault/                Phase 5A: one vault, RBAC-authorized, zero secrets
+│   ├── identity/                 Phase 5B: one User Assigned Managed Identity, nothing else
+│   └── azure-openai/             Phase 5C-3D: one Cognitive Services account + one model
+│                                   deployment, local (API-key) auth disabled, no secrets
 └── environments/
     ├── dev/
     ├── staging/
     └── prod/
-        Each creates its own resource group, container registry, VNet, AND
-        PostgreSQL server by calling all five modules above.
+        Each creates its own resource group, container registry, VNet,
+        PostgreSQL server, Key Vault, Managed Identity, AND Azure OpenAI
+        account by calling all eight modules above — plus three
+        azurerm_role_assignment resources (Key Vault Secrets User, AcrPull,
+        Cognitive Services OpenAI User), wired up directly in each
+        environment's own main.tf since each references two other modules'
+        resource IDs at once and doesn't belong inside either module or a new
+        one.
 ```
 
 ## Environment separation
@@ -420,40 +430,77 @@ arbitrary Terraform dependency.
 
 ### Secret handling
 
-**There is nowhere safe to default the administrator password to, so there
-isn't one.** `postgres_administrator_password` has no default anywhere, in any
-environment. It must be supplied as `TF_VAR_postgres_administrator_password`
-(an environment variable) at `plan`/`apply` time — never written into any
-`.tfvars` file, committed or not.
+**As of Phase 5C-1, the administrator password is Terraform-generated, not
+human-supplied.** Each environment's own root declares exactly one
+`random_password.postgres_admin` resource and passes its `.result` to
+*both* `module.postgres`'s `administrator_password` argument *and* an
+`azurerm_key_vault_secret` (`postgres-admin-password`) in that same
+environment's own vault — never two independently generated passwords for
+the "same" credential. `postgres_administrator_password` no longer exists as
+a Terraform variable in any environment, and
+`TF_VAR_postgres_administrator_password` is no longer read anywhere. (The
+`administrator_password` variable still exists on `modules/postgres` itself —
+the module stays agnostic to where its caller's value came from — but every
+actual caller now supplies a generated value, never a human-typed one.)
 
-**`sensitive = true` does not mean this value is absent from Terraform
-state.** It only redacts the value from Terraform's own CLI output (`plan`,
-`apply`, error messages) and from `terraform output` without `-json`. The
-*raw resource attribute* — the actual password, in plaintext — is still written
-into the state file, because `administrator_password` is an ordinary,
-non-encrypted argument on `azurerm_postgresql_flexible_server` as far as
-Terraform's core and the azurerm provider are concerned. This is a real,
-documented Terraform limitation, not an oversight of this module — no
-`sensitive = true` flag anywhere in any Terraform codebase changes what's
-physically written to a state file.
+```
+random_password.postgres_admin
+      │
+      ├──────────────► module.postgres.administrator_password
+      │
+      └──────────────► azurerm_key_vault_secret.postgres_admin_password
+```
 
-**What actually protects this value, then, is the state file's own protection**
-— exactly the mechanisms Phase 1 already built: the state storage account has
-storage-account-key auth disabled entirely (Azure AD/RBAC only), blob versioning
-and 30-day soft-delete retention, and is a separate resource group from every
-application resource. Protecting the admin password *is* protecting remote
-state — there is no separate password-specific safeguard layered on top in this
-phase, because Key Vault (which would let this stop being a Terraform-variable
-concern at all) doesn't exist until Phase 5.
+**Why generate it once and fan it out, rather than generate it twice**: a
+second, independent `random_password` (or a second human-typed value) for "the
+same" credential would immediately desynchronize — Postgres would authenticate
+against one value while Key Vault told readers a different one. Referencing
+one resource's `.result` from two places is what keeps this a single source of
+truth; Terraform's own dependency graph (not manual coordination) is what
+guarantees the Key Vault secret always reflects whatever Postgres actually
+requires at that moment.
 
-**The forward path, once Key Vault exists (Phase 5)**: generate the password
-with Terraform's `random_password` resource instead of a human-supplied
-variable, immediately write it into Key Vault via `azurerm_key_vault_secret`,
-and never require a human to know or type it again — the application's Managed
-Identity would read it from Key Vault directly at runtime. That's a Phase 5
-change, deliberately not implemented here, because implementing it without Key
-Vault existing would mean a generated secret nobody has any way to retrieve to
-configure the application with.
+**`sensitive = true` still does not mean this value is absent from Terraform
+state — and generating it doesn't change that.** `random_password.result` is
+marked sensitive by the `random` provider itself (redacting it from CLI
+output/logs), but the *raw value* is written into that resource's own state
+entry exactly as before, **and now also** into the
+`azurerm_key_vault_secret` resource's own state entry (its `value` argument is
+an ordinary, non-encrypted attribute as far as Terraform's core and the
+azurerm provider are concerned — see this doc's Key Vault section). Moving
+from a human-supplied to a Terraform-generated value does not add or remove
+any state-file exposure; it removes a human from ever having typed, emailed,
+Slacked, or `.bash_history`'d the value themselves, which is a real, distinct
+risk-reduction — just not a state-file one.
+
+**What actually protects this value is unchanged**: exactly the mechanisms
+Phase 1 already built for remote state (Azure AD/RBAC-only access, no
+storage-account-key auth, blob versioning, 30-day soft-delete retention,
+separate resource group from every application resource) plus, now, Key
+Vault's own soft-delete/purge-protection posture (Phase 5A) and RBAC scoping
+(Phase 5B) for the *secret*'s copy specifically. There is still no
+password-specific safeguard beyond "protect the systems that hold a copy of
+it."
+
+**Who can actually write this secret**: creating/updating the
+`azurerm_key_vault_secret` resource is a Key Vault *data-plane write*, which
+requires whoever runs `terraform apply` (a human's `az login` session, or —
+once one exists — a CI service principal) to hold a data-plane role granting
+secret-write on that vault (e.g. `Key Vault Secrets Officer`) — **not**
+anything this codebase's own Terraform grants to anyone. Phase 5B's
+`Key Vault Secrets User` role assignment is deliberately read-only and belongs
+to the *application's* Managed Identity, not to whoever operates Terraform;
+this repository does not manage the operator's own RBAC grant (doing so from
+inside the thing being applied would mean the applier grants itself
+permission, which is its own anti-pattern) — it's a one-time, out-of-band,
+manually-performed grant to whichever human or CI identity will actually run
+`terraform apply` for real.
+
+**What Phase 5C-1 deliberately leaves alone**: `JWT_SECRET` (still
+runtime-only, still not in any Terraform state) and the Azure OpenAI API key
+(still elsewhere — see this doc's Managed Identity section on eliminating it
+via Entra ID auth instead of migrating it) are both untouched by this phase,
+per its own explicit scope.
 
 ### Backups and restore
 
@@ -551,6 +598,818 @@ surprise difference between local dev, CI, and any Azure environment.
 No schema, no migrations — Alembic remains entirely the application deployment
 pipeline's responsibility, run against an already-provisioned server, never by
 Terraform.
+
+## Key Vault
+
+Phase 5A — the Key Vault foundation only. `modules/key-vault/` creates one
+`azurerm_key_vault` per environment and nothing inside it: no secrets, no
+`azurerm_key_vault_access_policy`, no role assignments, no Managed Identity.
+Those all land in Phase 5B+, once there's an identity for them to attach to.
+
+```
+Application
+    ↓
+Managed Identity        (Phase 5B — does not exist yet)
+    ↓
+Azure RBAC               (Phase 5B — no role assignments exist yet)
+    ↓
+Key Vault                (this phase — exists, empty)
+    ↓
+Secret                   (Phase 5B — zero secrets exist yet)
+```
+
+Every arrow below "Key Vault" in that diagram is Phase 5B's job, not this
+phase's. What exists after this phase is the box itself: one vault per
+environment, reachable, RBAC-authorized, with nothing stored in it and nobody
+(no identity) granted a role against it yet.
+
+### Why one vault per environment
+
+`rg-havbeat-dev` gets `kv-havbeat-dev<suffix>`, `rg-havbeat-staging` gets
+`kv-havbeat-staging<suffix>`, `rg-havbeat-prod` gets `kv-havbeat-prod<suffix>` —
+the same one-resource-group-per-environment isolation every other module in
+this repo already follows, not a new pattern invented for Key Vault. There is
+no shared vault, and nothing in any environment's Terraform can reference
+another environment's vault — each environment directory only ever calls
+`module.key_vault` with its own `module.resource_group.name`.
+
+Once Phase 5B introduces Managed Identity + role assignments, this
+per-environment separation is what makes cross-environment access
+*architecturally* impossible, not just discouraged by convention: a dev
+Managed Identity will only ever be granted a role assignment scoped to
+`rg-havbeat-dev`'s vault, because that's the only vault ID that phase's dev
+Terraform will ever have in scope. There is no shared identity, no shared role
+assignment, and no code path in any environment that resolves another
+environment's vault ID.
+
+### RBAC authorization, not access policies
+
+`enable_rbac_authorization = true` is hardcoded inside `modules/key-vault/main.tf`
+— not exposed as a variable, deliberately. This is a security-model decision
+every environment must share, not a per-environment tuning knob (the same
+reasoning `modules/acr` applies to `admin_enabled = false`). No
+`azurerm_key_vault_access_policy` resource exists in this module, or is planned
+for any later phase — the legacy access-policy model and RBAC authorization
+are mutually exclusive on a single vault, and RBAC is the one this
+architecture commits to from the start, specifically because it's what
+Managed Identity role assignments (Phase 5B) will use to grant access.
+
+**What RBAC authorization means today, concretely: nothing is granted yet.**
+Enabling `enable_rbac_authorization` switches on *the mechanism* by which
+access will eventually be granted — it does not itself grant any access. With
+zero `azurerm_role_assignment` resources anywhere in this codebase (there are
+none), no principal — not a Managed Identity, not a human, not even the
+Terraform service principal beyond whatever subscription-level roles it
+already independently holds outside this module — has been given any
+data-plane permission against these vaults by this phase's Terraform. A vault
+existing with RBAC enabled and zero role assignments is, in practice, a vault
+almost nothing can read or write via its data plane yet.
+
+### Soft delete vs. purge protection — not the same thing
+
+These two settings are easy to conflate and protect against different
+failure modes:
+
+- **Soft delete** answers "if this vault (or a secret inside it) is deleted,
+  can it be recovered?" It is **not optional** — Azure has required soft
+  delete on every Key Vault, unconditionally, since the provider dropped the
+  old `soft_delete_enabled` toggle. The only actual choice is
+  `soft_delete_retention_days` (7-90): how long a deleted vault stays
+  recoverable via `az keyvault recover` before Azure automatically and
+  permanently purges it.
+- **Purge protection** answers a different question: "during that retention
+  window, can anyone — including someone with full subscription Owner
+  rights — force an immediate, permanent purge instead of waiting it out?"
+  With `purge_protection_enabled = false` (soft delete's default posture),
+  yes: `az keyvault purge` can skip the wait entirely. With it `= true`, no
+  one can, for any reason, until the retention window elapses on its own.
+
+**The consequence that actually matters operationally:** once
+`purge_protection_enabled` is applied as `true`, Azure never allows it to be
+set back to `false` for the life of that vault — this is enforced by Azure
+itself, not just discouraged by Terraform. It also means the *exact same
+vault name* cannot be freely reused immediately after a delete: a purge-protected
+vault that's deleted only soft-deletes, and a new vault with that same name
+cannot be created until either the old one is explicitly recovered or its
+retention window fully expires. That's a real, deliberate trade of fast
+iteration for guaranteed recoverability — worth it in prod, not worth it in
+dev/staging while the surrounding architecture is still being built.
+
+| Environment | `soft_delete_retention_days` | `purge_protection_enabled` |
+|---|---|---|
+| dev | 7 (Azure's minimum) | `false` |
+| staging | 7 (Azure's minimum) | `false` |
+| prod | 90 (Azure's maximum) | **`true`** |
+
+Dev and staging optimize for being fully, immediately destroyable while the
+Key Vault/identity architecture is still being iterated on — recreating either
+under the same name, right after a delete, must never require waiting out a
+retention window or performing a manual recover. Prod takes the opposite,
+irreversible trade deliberately: this is the vault a real
+`postgres_administrator_password`, `JWT_SECRET`, and Azure OpenAI key will
+eventually live in (Phase 5B+), and losing recoverability by accident is a
+worse outcome than losing the ability to instantly re-provision it under the
+same name.
+
+### Public network access — for now
+
+No private endpoint is created in this phase, in any environment —
+`public_network_access_enabled` defaults to `true` on the module and every
+environment leaves it there. This is intentional, not deferred by oversight:
+the vault's protection layer *this phase* is Azure RBAC on the data plane
+(currently granting nobody anything, per above), not network isolation.
+
+**Future hardening path**: once the Container Apps networking architecture
+exists (Phase 6), add a private endpoint into each environment's existing
+VNet/subnet (`modules/network` already provisions the VNets this would attach
+to), set `public_network_access_enabled = false`, and — for staging/prod
+specifically, mirroring the pattern `modules/postgres` already established for
+its own private-access mode — create the vault-specific private DNS zone
+(`privatelink.vaultcore.azure.net`, a different, Key-Vault-specific zone name
+from Postgres's own) and VNet link. Not built now because the Container Apps
+subnet/environment it would attach to doesn't exist yet — building the private
+endpoint ahead of its consumer would be untestable and premature, the same
+reasoning that kept ACR and Postgres's own private endpoints out of earlier
+phases until each had an actual private-network consumer.
+
+### Secrets — one, as of Phase 5C-1; the rest still zero
+
+Phase 5A created every vault empty, deliberately: writing a real secret before
+any Managed Identity existed to read it back out at runtime would have meant a
+secret with no consumer and no verified access path. Phase 5B then built that
+consumer (the identity) and its access path (`Key Vault Secrets User`, scoped
+per-vault). Phase 5C-1 is the first phase to actually write something in: one
+`azurerm_key_vault_secret` per environment, `postgres-admin-password`, holding
+the *same* value `random_password.postgres_admin` also gives to
+`module.postgres.administrator_password` (see the PostgreSQL section's Secret
+handling above for the full flow and the operator-RBAC prerequisite for
+writing it).
+
+**Still zero**, deliberately, per Phase 5C-1's own explicit scope: `JWT_SECRET`
+(runtime-only, no Terraform involvement at all — see this doc's Managed
+Identity section) and the Azure OpenAI API key (a future *elimination* via
+Entra ID auth, not a migration into a secret — see the Managed Identity
+section's RBAC-enabled-≠-granted discussion for the reasoning). Each is its
+own later phase, not bundled into this one.
+
+### Terraform state implications
+
+A Key Vault resource's own state contains: its resource ID, name, URI, SKU,
+tenant ID (an Azure AD tenant identifier — an org identifier, not a secret,
+same category as the subscription ID `modules/naming` already hashes into the
+uniqueness suffix), and the boolean/numeric configuration above
+(RBAC-enabled, soft-delete retention, purge protection, public-network-access
+flag). **None of that is a credential.**
+
+As of Phase 5C-1, one `azurerm_key_vault_secret` resource per environment
+*does* exist, and its `value` attribute **is** written into state in
+plaintext — an ordinary, non-encrypted resource argument, the same category of
+Terraform limitation `modules/postgres`'s `administrator_password` already
+hits (documented in the PostgreSQL section above). This is not new exposure
+introduced by choosing Key Vault — the same value was already in state via
+`module.postgres`'s own resource; the secret resource is a second state
+location holding the identical value, not an additional independently-secret
+value. State-file protection remains exactly what Phase 1 already built
+(Azure AD-only access to the state storage account, blob versioning, 30-day
+soft-delete retention) — nothing about this phase's addition changes that
+protection or requires a new one.
+
+### Cost
+
+An Azure Key Vault (standard SKU) has no fixed monthly cost — billing is
+per-operation (a small per-10,000-operations charge) plus a small monthly
+charge per stored secret/key/certificate version. With zero secrets stored and
+effectively zero operations against a vault nothing has been granted access
+to yet, the cost of this phase, across all three environments, is
+negligible — effectively $0 until Phase 5C starts actually reading/writing
+secrets at runtime.
+
+## Managed Identity
+
+Phase 5B — the identity and authorization foundation, not secrets themselves.
+`modules/identity/` creates one `azurerm_user_assigned_identity` per
+environment; each environment's own `main.tf` then grants that identity two
+narrowly-scoped RBAC roles against that *same* environment's own Key Vault and
+ACR. No secret is created, migrated, or read anywhere in this phase — that's
+Phase 5C.
+
+```
+                ┌───────────────┐
+                │ Managed       │
+                │ Identity      │
+                └───────┬───────┘
+                        │
+             ┌──────────┴──────────┐
+             ▼                     ▼
+       Key Vault                ACR
+       Secrets User             AcrPull
+```
+
+Continuing Phase 5A's own forward-looking diagram: this phase builds the top
+two boxes of `Application → Managed Identity → Azure RBAC → Key Vault →
+Secret` — the identity now exists and RBAC now grants it something — but
+`Application` and `Secret` are both still empty boxes. Nothing runs as this
+identity yet (no Container App exists to attach it), and nothing is stored in
+the vault yet for the granted role to actually read.
+
+### User-assigned vs. system-assigned — and why user-assigned here
+
+A **system-assigned** identity is a byproduct of the resource it's attached
+to: Azure creates it when that resource is created and destroys it when that
+resource is destroyed, with no independent existence in between. A
+**user-assigned** identity is its own standalone Azure resource, created and
+managed on its own, that other resources *attach to* rather than *own*.
+
+This phase uses user-assigned, deliberately, for reasons that all trace back
+to one fact: **the identity has to exist before the Container App that will
+eventually use it does.**
+
+- **Independent lifecycle.** Phase 6 (Container Apps) doesn't exist yet. A
+  system-assigned identity has nothing to be a byproduct of until then — it
+  literally cannot be created this phase. A user-assigned identity has no such
+  dependency.
+- **Permissions established ahead of deployment.** The Key Vault Secrets User
+  / AcrPull role assignments below need to exist *before* anything is deployed,
+  so that the very first Container App revision in Phase 6 already has
+  everything it needs — not a post-deploy follow-up step.
+- **Survives Container App replacement.** A Container Apps revision replace is
+  a real destroy/recreate of the app resource. A system-assigned identity tied
+  to that resource would be destroyed and recreated with it — meaning its role
+  assignments would need to be redone on every single deploy. A user-assigned
+  identity is unaffected by the app resource's replacement; the new revision
+  just re-attaches to the same standalone identity, same permissions, no
+  re-granting.
+- **Referenceable by other infrastructure modules.** This module's outputs
+  (`principal_id`, `id`) are consumed by this environment's own
+  `azurerm_role_assignment` resources today, and will be consumed by the
+  Container Apps module's `identity.identity_ids` in Phase 6 — a
+  system-assigned identity's principal ID doesn't exist as a referenceable
+  value until *after* the resource that owns it has already been created,
+  which is the wrong order for granting permissions ahead of deployment.
+
+**No duplicate identities.** Exactly one identity per environment — the future
+api and web Container Apps in a given environment will share it, the same way
+they'll share one Container Apps environment. A second identity would only be
+justified by an actual need for different permissions between the two apps,
+which doesn't exist today; creating one preemptively would be exactly the
+unnecessary duplication the brief warned against.
+
+### Three IDs, three different jobs
+
+A `azurerm_user_assigned_identity` resource exposes three different
+identifiers, and confusing them is an easy mistake:
+
+| | What it is | Used for |
+|---|---|---|
+| `id` | The identity's own Azure **resource ID** | Referring to the identity resource itself — e.g. a future Container App's `identity.identity_ids` |
+| `principal_id` | The identity's Azure AD **object ID** (its service principal) | The `principal_id` argument on an `azurerm_role_assignment` — RBAC grants a role to *this* |
+| `client_id` | The identity's Azure AD **application ID** | What the running application authenticates *as* at runtime (e.g. `AZURE_CLIENT_ID` for `DefaultAzureCredential`) |
+
+`resource_id` in the brief's own vocabulary is this module's `id` output —
+named `id` here to match the convention every other module in this repo
+already uses (`module.acr.id`, `module.key_vault.id`, `module.resource_group.id`).
+`tenant_id` is also exposed, for whatever later application configuration
+needs an explicit tenant (this module itself has no use for it).
+
+**None of these three are secrets.** An ID identifies a principal; it does not
+authenticate one. There is no key, password, certificate, or client secret
+anywhere in this module's outputs — that is the entire point of a Managed
+Identity over a traditional service principal with a credential to leak.
+
+### RBAC enabled ≠ RBAC granted
+
+Phase 5A's `rbac_authorization_enabled = true` switched the vault onto the
+RBAC *authorization model* — it did not, by itself, grant anything to
+anyone. Before this phase, zero `azurerm_role_assignment` resources existed
+anywhere in this codebase, so no principal (not this identity, not a human,
+not even the Terraform service principal beyond whatever it already
+independently holds at the subscription level) had any data-plane permission
+against these vaults.
+
+The chain that actually produces a permission has five links, and all five
+have to be present:
+
+```
+identity  →  principal_id  →  role assignment  →  scope  →  permission
+```
+
+- **identity** — the `azurerm_user_assigned_identity` resource existing at all.
+- **principal_id** — its Azure AD object ID; *who* is being considered for
+  access.
+- **role assignment** — the `azurerm_role_assignment` resource; the actual,
+  concrete grant. This is the link this phase adds that didn't exist before.
+- **scope** — *where* the grant applies (one specific vault's or registry's
+  resource ID, never a subscription or resource group scope).
+- **permission** — what the previous four links, together, add up to. Remove
+  any one of them and there is no permission — an identity with no role
+  assignment can do nothing; a role assignment with the wrong scope grants
+  access to the wrong resource (or, at subscription scope, to everything).
+
+### Role assignments
+
+Two per environment, both least-privilege built-in roles, both scoped to a
+single resource:
+
+| Role | Scope | Grants |
+|---|---|---|
+| `Key Vault Secrets User` | This environment's own Key Vault | Read secret *values* only — no list/create/delete/manage. Deliberately not `Key Vault Administrator` or `Key Vault Secrets Officer`: the running application, later, will only ever need to read a secret it's already been told the name of, never manage the vault's contents. |
+| `AcrPull` | This environment's own Container Registry | Pull images only — no push, no delete, no registry management. Exactly what a running Container App needs to start its own container image; nothing else. |
+
+Nothing broader is assigned anywhere in this phase: no `Owner`, no
+`Contributor`, no `User Access Administrator`, no subscription- or
+resource-group-scoped role of any kind. Every `azurerm_role_assignment` this
+phase creates has `scope` set to one specific resource's own resource ID —
+never `data.azurerm_subscription.current.id`, never
+`module.resource_group.id`.
+
+**PostgreSQL is deliberately untouched by any of this.** The Postgres
+administrator credential is a database-level username/password, authenticated
+inside Postgres itself — Azure RBAC has no concept of a Postgres row, table,
+or database-level grant, so there is no `azurerm_role_assignment` that could
+express "this identity can log into Postgres" even in principle. Getting the
+application off the human-supplied `TF_VAR_postgres_administrator_password`
+and onto this identity is a Phase 5C concern (writing the password, or a
+newly-generated one, into a Key Vault secret this identity can then read) —
+not something Azure RBAC against the Postgres *resource* could ever
+accomplish, no matter which role were chosen.
+
+### Where the role assignments live, and why not inside `modules/identity`
+
+The two `azurerm_role_assignment` resources are **not** inside
+`modules/identity/` — they're declared directly in each environment's own
+`main.tf`, right after that environment's `module "identity"`, `module
+"key_vault"`, and `module "acr"` blocks. A role assignment's `scope` needs a
+Key Vault's or ACR's own resource ID, both of which live in *different*
+modules than the identity does; passing them in would make `modules/identity`
+implicitly aware of, and coupled to, two unrelated resource types it has
+nothing to do with creating. Environment roots are exactly where this repo
+already composes independently-focused modules together (see how
+`environments/dev/main.tf` wires `module.naming`, `module.resource_group`,
+`module.acr`, `module.network`, `module.postgres`, and `module.key_vault`
+today) — a role assignment spanning two modules' resources is glue, not a new
+resource type deserving its own module.
+
+### Environment isolation
+
+Each environment's identity is created inside that environment's own resource
+group (no new resource group — the existing one, same as Key Vault), and both
+of its role assignments are scoped to `module.key_vault.id` /
+`module.acr.id` **from that same environment's own root module** — there is
+no Terraform syntax inside `environments/dev/main.tf` capable of referencing
+`environments/staging`'s or `environments/prod`'s state at all. This is the
+same structural guarantee Phase 5A's per-environment vaults already rely on:
+cross-environment access isn't a policy anyone has to remember to avoid, it's
+not expressible in the first place.
+
+```
+DEV identity        ──Key Vault Secrets User──▶  DEV Key Vault
+                    ──AcrPull──────────────────▶  DEV ACR
+
+STAGING identity     ──Key Vault Secrets User──▶  STAGING Key Vault
+                     ──AcrPull──────────────────▶  STAGING ACR
+
+PROD identity        ──Key Vault Secrets User──▶  PROD Key Vault
+                     ──AcrPull──────────────────▶  PROD ACR
+```
+
+No arrow in that diagram ever crosses environments — dev's identity has no
+role assignment anywhere staging or prod, and so on for every pair.
+
+### Terraform state implications
+
+An identity's state contains its resource ID, name, `principal_id`,
+`client_id`, and `tenant_id` — none of these are credentials (an object/app
+ID identifies a principal, it doesn't authenticate one; there is no
+key/secret/certificate value for a Managed Identity to have in the first
+place). A role assignment's state contains its own resource ID, the
+`principal_id` it targets, the `scope` it applies to, and the built-in role's
+GUID — again, all identifiers and configuration, not secrets. This phase does
+not create any `azurerm_key_vault_secret` resource, so — same as Phase 5A —
+there is nothing secret-shaped in state to protect yet. State-file protection
+remains exactly what Phase 1 already built.
+
+### Cost
+
+A User Assigned Managed Identity itself has **no cost** — Azure does not
+charge for the identity resource or for role assignments. The only cost this
+phase could ever introduce is indirect, from the identity actually being used
+(Key Vault per-operation billing, described in the Key Vault section above) —
+and with no Container App yet running as this identity, actual usage, and
+therefore cost, is $0.
+
+## JWT Secret Bootstrap
+
+Phase 5C-2 — unlike the PostgreSQL administrator password (Phase 5C-1), the
+JWT signing secret is **never Terraform-managed**. No `random_password`, no
+`azurerm_key_vault_secret`, no Terraform variable, output, or state entry
+holds its value in any environment, and none should ever be added — see
+docs/security.md's "JWT_SECRET" section for the full architectural reasoning.
+This section is the operator procedure for getting a real value into each
+environment's vault by hand.
+
+```
+Secure bootstrap/operator
+        ↓
+Environment-specific Key Vault
+        ↓
+JWT secret ("jwt-secret")
+        ↓
+Future Container Apps Key Vault reference   (Phase 6 — not built yet)
+        ↓
+JWT_SECRET environment variable
+        ↓
+FastAPI
+```
+
+### Why this one secret stays outside Terraform
+
+The PostgreSQL password exists *because* Azure's control plane requires a
+value at server-creation time — Terraform genuinely needs to know it to
+create the resource at all. Nothing about `JWT_SECRET` has that property: no
+Azure resource takes it as a creation argument, so there is no point in
+Terraform's own lifecycle where it would ever need the plaintext. Generating
+it via Terraform anyway (a `random_password` written straight to Key Vault)
+would work mechanically, but would add a value to Terraform state — the one
+thing this phase's brief specifically ruled out for this particular
+secret — for no corresponding benefit, since nothing Terraform manages
+actually consumes it. A human generating it locally and writing it directly
+to Key Vault is simpler *and* keeps Terraform state free of it entirely.
+
+### Secret name and environment isolation
+
+Every environment's vault uses the identical logical secret name,
+**`jwt-secret`** — there is no per-environment naming scheme for it (unlike
+resource names, which already get an environment segment from
+`modules/naming`). Isolation comes entirely from which *vault* the secret
+lives in, the same structural guarantee Phase 5A/5B already established:
+
+```
+DEV Key Vault      / jwt-secret   (its own independent value)
+STAGING Key Vault  / jwt-secret   (its own independent value)
+PROD Key Vault     / jwt-secret   (its own independent value)
+```
+
+Never generate one value and copy it into more than one vault — that would
+silently reintroduce the exact cross-environment coupling Phase 5A/5B's
+per-environment vault isolation exists to prevent, just through an operator's
+own hands instead of through Terraform.
+
+### Bootstrap procedure
+
+Performed once per environment, by a human operator holding the write
+permission described below — never by Terraform, never by CI (no CI/CD
+deployment pipeline exists yet regardless).
+
+1. **Generate a cryptographically secure value locally.** A Python one-liner
+   matching what `.env.example` already recommends for local development:
+
+   ```bash
+   python -c "import secrets; print(secrets.token_urlsafe(64))"
+   ```
+
+2. **Do not let the value linger anywhere it could be recovered later** — not
+   this repository, not a `.tfvars` file (committed or gitignored — Terraform
+   has no reason to ever see this value, per above), not a Docker image or
+   build argument, not a GitHub Actions log. The goal is a value that exists
+   in exactly two places once this procedure finishes: the operator's
+   terminal output (transient) and the target Key Vault.
+
+3. **Write it directly to the target environment's vault**, without it
+   transiting shell history:
+
+   ```bash
+   az keyvault secret set \
+     --vault-name kv-havbeat-dev<suffix> \
+     --name jwt-secret \
+     --value "$(python -c 'import secrets; print(secrets.token_urlsafe(64))')"
+   ```
+
+   The command substitution `$(...)` means the generated value is passed
+   directly from the Python process to `az` as an argument — it is never
+   individually typed, echoed, or stored as its own shell variable, and never
+   appears as a standalone line in shell history. (A command's full argument
+   list can still appear in shell history depending on your shell's history
+   settings — this reduces exposure, it does not eliminate every possible
+   avenue; a `HISTCONTROL=ignorespace`-style setting or clearing history
+   after is a further, optional step, not assumed here.)
+
+   **PowerShell (Windows) equivalent**, since development on this project may
+   happen there — `bash`-style command substitution doesn't exist in
+   PowerShell 5.1, so a subexpression serves the same purpose:
+
+   ```powershell
+   az keyvault secret set `
+     --vault-name kv-havbeat-dev<suffix> `
+     --name jwt-secret `
+     --value "$(python -c 'import secrets; print(secrets.token_urlsafe(64))')"
+   ```
+
+   Avoid `Set-Content`/`Out-File` or any step that would write the generated
+   value to a file on disk first — the `$(...)` subexpression, exactly as
+   above, passes it directly to `az` without an intermediate file.
+
+4. **Verify only that the secret exists — never print its value.** Confirm
+   presence and metadata, not content:
+
+   ```bash
+   az keyvault secret show --vault-name kv-havbeat-dev<suffix> --name jwt-secret \
+     --query "{name:name, version:name, enabled:attributes.enabled, created:attributes.created}"
+   ```
+
+   Deliberately no `--query "value"` anywhere in this document, and none
+   should ever be added to a real runbook either — showing the value is never
+   the verification step; existence and metadata are.
+
+5. **Repeat independently for staging and prod** — a separate
+   `secrets.token_urlsafe(64)` call each time, a separate `az keyvault secret
+   set` against that environment's own vault each time. Never reuse dev's
+   generated value for staging or prod "to save a step" — see environment
+   isolation above.
+
+### Operator permissions
+
+Writing a Key Vault secret is a data-plane write, requiring the identity
+running these commands (a human's `az login` session — no CI identity exists
+yet for this) to hold a data-plane role that permits it — **`Key Vault
+Secrets Officer`** on the target vault, granted manually, out-of-band, the
+same way Phase 5C-1 already established for the PostgreSQL password secret.
+This is **not** granted by any Terraform in this repository, and this repo's
+own Terraform should never be extended to grant it: an operator's own write
+access is exactly the kind of grant that shouldn't be self-provisioned by the
+thing being applied.
+
+**This is deliberately a different role, on a different principal, than
+Phase 5B's application-identity grant** — keep the two responsibilities
+separate:
+
+| Principal | Role | Can do |
+|---|---|---|
+| Bootstrap operator (human) | `Key Vault Secrets Officer` | Create/update/delete secret *values* — write access, used only during this manual procedure |
+| Application's Managed Identity (Phase 5B) | `Key Vault Secrets User` | Read secret *values* only — no write, no delete, no list-then-modify |
+
+Phase 5B's role assignments are untouched by this phase — no Terraform file
+changed as part of this bootstrap procedure or its documentation.
+
+### Secret versioning
+
+Key Vault versions every secret automatically; `az keyvault secret set`
+against an existing name creates a **new version** rather than overwriting the
+old one in place — the bootstrap command above, run for the very first time
+in a given vault, creates version 1.
+
+- **Identify the current version**:
+  `az keyvault secret show --vault-name <vault> --name jwt-secret --query
+  "id"` returns a versioned URI (`.../secrets/jwt-secret/<version-id>`); the
+  unversioned URI (`.../secrets/jwt-secret`) always resolves to whichever
+  version is currently marked current/enabled.
+- **Create a new version** (a future manual rotation, not automated by this
+  phase): re-run the same `az keyvault secret set` command with a freshly
+  generated value — Key Vault creates a new version and makes it current;
+  the old version remains recoverable (subject to the vault's own soft-delete
+  retention, Phase 5A) but is no longer served to a new reader.
+- **How Container Apps will consume this (Phase 6, not built yet)**: a
+  Container Apps Key Vault secret reference can either pin a specific
+  version or track the unversioned URI (auto-resolving to whatever is
+  currently current) — that choice, and the actual wiring, is Phase 6's to
+  make, not this phase's.
+- **What happens to existing application instances on a new version**:
+  nothing, automatically. A running process that already read `JWT_SECRET`
+  into its environment at startup keeps using the value it started with
+  until it is restarted — and per docs/security.md's rotation-blast-radius
+  note, every existing access token and refresh-token digest signed under
+  the *old* value stops validating the moment any instance switches to the
+  new one, forcing every user to re-authenticate. This phase documents that
+  consequence; it does not build tooling to stage or soften it (no
+  `kid`/keyring support — deferred, per this phase's own scope).
+
+No automated rotation is implemented or scheduled by this phase.
+
+## Azure OpenAI
+
+Phase 5C-3D — **infrastructure only**. `modules/azure-openai/` creates one
+Cognitive Services (`kind = "OpenAI"`) account and one model deployment per
+environment, and each environment root grants that environment's existing
+Managed Identity (Phase 5B) `Cognitive Services OpenAI User` on it. **The
+application still authenticates with `AZURE_OPENAI_API_KEY` after this
+phase** — this section documents the infrastructure contract that migration
+will consume; the migration itself is Phase 5C-3E, not yet implemented.
+
+```
+FastAPI
+    ↓
+Existing User Assigned Managed Identity   (Phase 5B — unchanged)
+    ↓
+Cognitive Services OpenAI User             (this phase — granted, unused)
+    ↓
+Azure OpenAI account + model deployment   (this phase — created, empty of traffic)
+```
+
+### Why this account was created fresh, not imported
+
+Unlike the general "is Azure OpenAI Terraform-managed or external?" question
+Phase 5C-3B's audit had to leave open for reasons repository evidence alone
+couldn't settle, this phase proceeds from an explicit, given fact: **no Azure
+subscription, and therefore no Azure OpenAI resource of any kind, existed for
+havBeat before this phase** — there was nothing to import, and no external
+ownership to reconcile with. `modules/azure-openai` is written the same way
+every other resource module in this repo is: fully Terraform-owned from
+first creation, consistent with Postgres, Key Vault, ACR, and identity all
+being fully Terraform-owned already. If that premise ever changes for a
+specific environment (a resource created out-of-band before this repo's
+Terraform reached it), Phase 5C-3B's own migration write-up (`terraform
+import` + a zero-diff `plan` before trusting the import) is the path — not
+anything this phase's code assumes or handles.
+
+### Per-environment resources, no cross-environment reference
+
+Each environment gets its own account and deployment, in that environment's
+own resource group — the same one-resource-group-per-environment pattern
+every other module already follows:
+
+```
+DEV Azure OpenAI resource   ← DEV Managed Identity only
+STAGING Azure OpenAI resource ← STAGING Managed Identity only
+PROD Azure OpenAI resource  ← PROD Managed Identity only
+```
+
+There is no Terraform syntax inside one environment's root capable of
+referencing another environment's `module.azure_openai` — the same
+structural guarantee already established for Key Vault (Phase 5A) and ACR/
+Postgres before it.
+
+### Naming
+
+`modules/naming` gained one new output, `azure_openai_name`, following the
+existing deterministic-suffix pattern (`aoai-havbeat-<env><suffix>`) used by
+every other globally-unique resource name (Key Vault, ACR, Storage, Postgres).
+**Verified, not assumed, against Microsoft's own naming-rules reference**:
+the Cognitive Services account's ARM `name` attribute is actually only
+resource-group-scoped for uniqueness (like `virtual_network_name` or
+`user_assigned_identity_name`, which get no suffix) — but that same value is
+reused as the account's `custom_subdomain_name`, and *that* attribute is what
+forms the endpoint hostname (`https://<name>.openai.azure.com`) and genuinely
+must be globally unique. Reusing one already-safe, suffixed name for both
+attributes avoids tracking two different names for one resource — the same
+reasoning, applied to a newly-discovered nuance, that keeps this repo to one
+naming strategy rather than several.
+
+### Model and deployment decision — left to the operator, deliberately
+
+`modules/azure-openai`'s `model_name`, `model_version`, and
+`deployment_sku_name` variables are **required, with no default anywhere —
+not in the module, not in any environment's `variables.tf`.** This was a
+finding from this phase's own audit, not an oversight:
+
+- The only model name ever mentioned anywhere in this codebase is
+  `gpt-4o-mini`, in a single incidental code comment in
+  `app/ai/provider.py` describing a past live-testing session — never a
+  formal specification, and `AZURE_OPENAI_DEPLOYMENT` itself has always been
+  a plain, undefaulted configuration value (`str | None = None`), not a
+  hardcoded model choice.
+- Checked against current public Azure documentation (not assumed): that
+  model's "Standard" deployment type is **not offered in `eastus`** (this
+  repo's default region for every environment) at all — only Sweden Central,
+  South Africa, and Japan East support it. Its "GlobalStandard" deployment
+  type *is* available in `eastus` today, but is itself scheduled for
+  retirement **October 1, 2026**.
+- Hardcoding either of those as this module's default would mean baking in a
+  decision this audit has specific, dated evidence is a poor one. The
+  responsible choice, followed here, is to require whoever actually applies
+  this for real to pick a model verified-current at that time — `terraform
+  validate` passes with these left unset (no value is needed to validate a
+  required variable), but `terraform plan`/`apply` will refuse to proceed
+  without one, which is the intended behavior, not a defect to fix.
+
+`deployment_name` (an arbitrary label, not a model identifier — defaults to
+`"chat"`) and `deployment_capacity` (a throughput scaling knob, defaults to
+Azure's own smallest unit, `1`) carry no such constraint and are defaulted
+normally.
+
+### Region
+
+Each environment's Azure OpenAI account defaults to that environment's own
+`var.location` (`eastus` everywhere today) via a dedicated
+`azure_openai_location` variable (default `null`, resolved through a
+`coalesce(var.azure_openai_location, var.location)` local — Terraform variable
+defaults cannot reference another variable, which is why this fallback is
+expressed as a `locals` value rather than directly in the variable
+declaration). This is override**able**, independently of every other
+resource in the environment, specifically because model/deployment-type
+availability is regional in a way nothing else in this environment has to
+consider (see above) — but it is never silently changed. If a chosen model
+isn't available in `eastus`, set `azure_openai_location` for that one
+environment; `var.location` itself, which every other resource in the
+environment still depends on, is untouched.
+
+### RBAC design
+
+One role assignment per environment, in that environment's own root
+`main.tf` — not inside `modules/azure-openai` or `modules/identity` —
+following the exact Phase 5B precedent for cross-resource RBAC composition:
+
+```hcl
+resource "azurerm_role_assignment" "identity_openai_user" {
+  scope                = module.azure_openai.id
+  role_definition_name = "Cognitive Services OpenAI User"
+  principal_id         = module.identity.principal_id
+}
+```
+
+`Cognitive Services OpenAI User` grants inference (chat completions,
+embeddings) against the one specific account it's scoped to — never resource
+group or subscription scope, and never `Cognitive Services OpenAI
+Contributor` (which additionally grants deployment/resource management,
+unneeded for a pure runtime caller). This is the same least-privilege,
+single-resource-scoped pattern already used for `Key Vault Secrets User` and
+`AcrPull`.
+
+### No API-key runtime architecture, enforced at the resource level
+
+`local_auth_enabled = false` on every environment's account by default —
+this is the actual point of this migration, and the reason it's enforced in
+infrastructure rather than left to application-code discipline alone. Azure
+still generates key material for the account regardless (a platform behavior
+no Terraform argument suppresses — "the account may technically expose API
+credentials through Azure" is a fact about the platform, not something this
+module can prevent), but with local auth disabled, those keys authenticate
+**nothing** against this account. A leaked or manually-generated key is
+inert. RBAC + Managed Identity becomes the only functioning path in,
+regardless of what any future application code, script, or person with
+portal access attempts with a key.
+
+This is a stronger guarantee than "the application doesn't happen to read a
+key" would be — it holds even against a mistake, not just against today's
+code path. Overriding `local_auth_enabled` to `true` is available (as a
+per-environment variable) only as a deliberate, temporary bridge — e.g. if
+interim key-based testing is genuinely needed before Phase 5C-3E's
+application migration ships — and should be flipped back once that's done.
+
+### Relationship to Phase 5B's Managed Identity
+
+Nothing about Phase 5B changes. The same identity that already holds `Key
+Vault Secrets User` and `AcrPull` now also holds `Cognitive Services OpenAI
+User` — one identity per environment, three narrowly-scoped grants, no new
+identity created for this integration. This is exactly the "one identity,
+shared across whatever this environment's api/web workloads need" model
+Phase 5B's own module comment already described.
+
+### What this phase does NOT do
+
+- **Does not modify application code.** `AzureOpenAIProvider` in
+  `app/ai/provider.py` is untouched; it still constructs
+  `AsyncAzureOpenAI(api_key=...)`. With `local_auth_enabled = false`, that
+  code path would fail authentication against a real deployed account today —
+  which is expected and harmless, since no Container App exists yet (Phase 6)
+  to actually run it against this account.
+- **Does not create any secret.** No `azurerm_key_vault_secret` for Azure
+  OpenAI, no API key written anywhere, no Terraform output exposing key
+  material — confirmed by this module's own `outputs.tf` exposing only `id`,
+  `name`, `endpoint`, `deployment_name`, `location`.
+- **Does not create Container Apps** or wire the endpoint/deployment name into
+  any running workload — there is nothing running yet for this infrastructure
+  to serve.
+
+**Phase 5C-3E will**: add `azure-identity` as a dependency, change
+`AzureOpenAIProvider` to authenticate via this environment's Managed Identity
+(`DefaultAzureCredential(managed_identity_client_id=...)` +
+`get_bearer_token_provider(..., "https://cognitiveservices.azure.com/.default")`
+feeding `AsyncAzureOpenAI(azure_ad_token_provider=...)`), and only then
+retire `AZURE_OPENAI_API_KEY` from application configuration entirely — per
+Phase 5C-3A's own audit findings and ordered implementation plan.
+
+### Terraform state implications
+
+State for the account and deployment holds: resource IDs, the account name,
+its endpoint (a hostname — configuration, not a secret), deployment name and
+model/version/SKU configuration, and the `local_auth_enabled`/
+`public_network_access_enabled` booleans. **None of that is a credential.**
+`azurerm_cognitive_account` does expose `primary_access_key`/
+`secondary_access_key` as resource attributes, but neither is referenced by
+any variable, resource argument, or output in this module — there is nothing
+of that shape for this phase's Terraform state to contain. The role
+assignment's state holds its own ID, the `principal_id` it targets, the
+scope, and the built-in role's GUID — the same non-secret category as every
+other role assignment in this repo.
+
+### Cost and quota considerations
+
+- **Cognitive Services account**: no fixed cost for the account resource
+  itself; Azure OpenAI billing is per-token, driven entirely by actual
+  inference usage. With no Container App calling this account yet, usage —
+  and therefore cost — is $0.
+- **Deployment capacity** (`deployment_capacity = 1`, Azure's smallest unit)
+  does reserve throughput quota against the subscription's regional Azure
+  OpenAI quota allocation, independent of whether it's ever called — this is
+  a real, non-zero quota consumption the moment the deployment is created,
+  even at zero usage. Quota itself (how much a subscription is allowed to
+  reserve in a given region) is a subscription-level Azure grant, entirely
+  outside Terraform's control — if a target region/model combination's quota
+  isn't yet approved for this subscription, `apply` will fail with a
+  quota error, not a Terraform error.
+- **Region/model choice affects both availability and quota** — the same
+  dimension flagged in the Model and deployment decision section above; this
+  is exactly why that decision was left to apply-time judgment rather than
+  fixed now.
 
 ## Remote state
 
@@ -714,6 +1573,9 @@ constraint of the code: changing staging to a different region later is a one-li
 required_version = "~> 1.15.0"   # Terraform CLI — patch-level pin, matches CI exactly
 azurerm ~> 4.0                    # major-version pin — minor/patch updates allowed,
                                    # a breaking major bump (5.0) requires an explicit change
+random ~> 3.6                     # environments/{dev,staging,prod} only, since Phase 5C-1 —
+                                   # generates the PostgreSQL admin password; no credentials
+                                   # or network calls of its own, same major-version-pin policy
 ```
 
 `.terraform.lock.hcl` (committed, one per root) additionally pins the *exact*
@@ -733,28 +1595,42 @@ resolves credentials from the calling environment:
 
 ## Plan vs. apply — what's actually been run so far
 
-As of Phase 4B:
+As of Phase 5C-3D:
 - `terraform fmt -check` — passes, tree-wide.
 - `terraform init -backend=false` + `terraform validate` — passes, for every root
   (`bootstrap`, `modules/naming`, `modules/resource-group`, `modules/acr`,
-  `modules/network`, `modules/postgres`, `environments/{dev,staging,prod}`).
+  `modules/network`, `modules/postgres`, `modules/key-vault`, `modules/identity`,
+  `modules/azure-openai`, `environments/{dev,staging,prod}`).
 - **No `terraform plan` or `terraform apply` has been run against real Azure by
   anyone (human or CI) as part of any phase so far.** This environment has zero
-  Azure credentials configured (no `az login`, no `ARM_*` variables) — per the
-  brief's own instruction, that means `plan` was not attempted at all, rather than
-  attempted and failing. `apply` additionally needs an explicit, deliberate
-  decision to actually provision something, which hasn't happened either. The
-  resource group, registry, VNet, subnets, and Postgres server defined so far
-  exist only as validated code — nothing exists in Azure yet.
-- When real credentials are configured (yours to provide, whenever you're ready):
-  the bootstrap needs `apply` first (creates remote state), then each
-  environment's first real `plan` should show *only* one resource group, one
-  container registry, one VNet, two subnets, one Postgres server, one database,
-  and (staging/prod only) one private DNS zone + VNet link being added — nothing
-  else — and should be reviewed before its first `apply`. That first `apply`
-  additionally needs `TF_VAR_postgres_administrator_password` set in the
-  environment running it — there is no default, by design (see the PostgreSQL
-  section's Secret handling above).
+  Azure credentials configured (no `az login`, no `ARM_*` variables), and — as of
+  this phase — no Azure subscription exists for havBeat at all yet. The resource
+  group, registry, VNet, subnets, Postgres server, Key Vault, Managed Identity,
+  role assignments, generated password, Key Vault secret, and Azure OpenAI
+  account/deployment defined so far exist only as validated code — nothing
+  exists in Azure yet.
+- **This phase's first `plan`/`apply` cannot succeed with defaults alone**,
+  unlike every prior phase: `azure_openai_model_name`, `azure_openai_model_version`,
+  and `azure_openai_deployment_sku_name` are required variables with no default
+  in any environment (deliberately — see the Azure OpenAI section's Model and
+  deployment decision above). Whoever applies this for real must supply all
+  three, verified against Azure OpenAI's then-current regional availability,
+  before `plan` will even produce a diff.
+- When real credentials (and a real subscription) exist, and the three values
+  above are supplied: the bootstrap needs `apply` first (creates remote state),
+  then each environment's first real `plan` should show *only* one resource
+  group, one container registry, one VNet, two subnets, one Postgres server,
+  one database, (staging/prod only) one private DNS zone + VNet link, one Key
+  Vault, one Managed Identity, one generated password, one Key Vault secret,
+  one Azure OpenAI account, one model deployment, and three role assignments
+  being added — nothing else — and should be reviewed before its first
+  `apply`. That first `apply` needs whoever runs it to already hold a
+  data-plane secret-write role (e.g. `Key Vault Secrets Officer`) on each
+  environment's vault, granted manually, out-of-band — see the PostgreSQL
+  section's Secret handling above — and the target region/model combination's
+  Azure OpenAI quota to already be approved for the subscription (a real,
+  separate Azure-side approval this repo's Terraform cannot grant or check in
+  advance).
 
 ## How to validate this yourself
 
@@ -765,7 +1641,8 @@ terraform fmt -recursive -check          # formatting
 cd bootstrap                              # or environments/dev, staging, prod,
                                            # modules/naming, modules/resource-group,
                                            # modules/acr, modules/network,
-                                           # modules/postgres
+                                           # modules/postgres, modules/key-vault,
+                                           # modules/identity, modules/azure-openai
 terraform init -backend=false             # resolves providers, no real backend needed
 terraform validate                        # syntax + type checking
 ```

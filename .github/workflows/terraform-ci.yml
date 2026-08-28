@@ -55,6 +55,9 @@ jobs:
           - modules/acr
           - modules/network
           - modules/postgres
+          - modules/key-vault
+          - modules/identity
+          - modules/azure-openai
           - environments/dev
           - environments/staging
           - environments/prod

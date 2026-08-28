@@ -84,9 +84,11 @@ variable "database_name" {
 # --------------------------------------------------------------------------- #
 # Administrator credentials — see docs/infrastructure/terraform.md's "Secret
 # handling" section for the full reasoning. Short version: there is nowhere
-# safe to default this to, so there is no default at all — the caller (a human,
-# via TF_VAR_postgres_administrator_password, never a committed .tfvars) must
-# always supply it explicitly.
+# safe to default this to, so there is no default at all — the caller must
+# always supply it explicitly. As of Phase 5C-1 every environment's own root
+# supplies a Terraform-generated `random_password` result here, never a
+# human-typed value or a committed `.tfvars` — but this module itself stays
+# agnostic to where the value came from; it just requires one.
 # --------------------------------------------------------------------------- #
 
 variable "administrator_login" {
@@ -97,7 +99,7 @@ variable "administrator_login" {
 
 variable "administrator_password" {
   type        = string
-  description = "REQUIRED, no default. Supply via TF_VAR_postgres_administrator_password (an environment variable), never in a committed .tfvars file. `sensitive = true` only redacts this from Terraform's own CLI output/logs — it does NOT remove the value from the resulting state file. See docs/infrastructure/terraform.md."
+  description = "REQUIRED, no default. As of Phase 5C-1, every environment's root passes its own random_password.postgres_admin.result here — never a human-typed value or a committed .tfvars file. `sensitive = true` only redacts this from Terraform's own CLI output/logs — it does NOT remove the value from the resulting state file. See docs/infrastructure/terraform.md."
   sensitive   = true
 }
 
