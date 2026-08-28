@@ -1186,13 +1186,19 @@ No automated rotation is implemented or scheduled by this phase.
 
 ## Azure OpenAI
 
-Phase 5C-3D — **infrastructure only**. `modules/azure-openai/` creates one
+Phase 5C-3D built the **infrastructure**: `modules/azure-openai/` creates one
 Cognitive Services (`kind = "OpenAI"`) account and one model deployment per
 environment, and each environment root grants that environment's existing
 Managed Identity (Phase 5B) `Cognitive Services OpenAI User` on it. **The
-application still authenticates with `AZURE_OPENAI_API_KEY` after this
-phase** — this section documents the infrastructure contract that migration
-will consume; the migration itself is Phase 5C-3E, not yet implemented.
+application-side migration onto that infrastructure is now implemented too**
+— `AzureOpenAIProvider` authenticates via Microsoft Entra ID
+(`DefaultAzureCredential`) by default; see docs/ai-architecture.md's
+`AzureOpenAIProvider` section and docs/security.md's "Secrets" section for
+the application-side detail. `AZURE_OPENAI_API_KEY` remains only as an
+explicit, optional fallback in application configuration — no Terraform
+change accompanied this migration, matching this section's own design (the
+role assignment and `local_auth_enabled = false` were already in place
+before any code consumed them).
 
 ```
 FastAPI
@@ -1338,11 +1344,11 @@ regardless of what any future application code, script, or person with
 portal access attempts with a key.
 
 This is a stronger guarantee than "the application doesn't happen to read a
-key" would be — it holds even against a mistake, not just against today's
-code path. Overriding `local_auth_enabled` to `true` is available (as a
-per-environment variable) only as a deliberate, temporary bridge — e.g. if
-interim key-based testing is genuinely needed before Phase 5C-3E's
-application migration ships — and should be flipped back once that's done.
+key" would be — it holds even against a mistake, not just against whichever
+code path the application happens to take. Overriding `local_auth_enabled`
+to `true` is available (as a per-environment variable) only as a
+deliberate, temporary bridge — e.g. if interim key-based testing is
+genuinely needed — and should be flipped back once that need has passed.
 
 ### Relationship to Phase 5B's Managed Identity
 
@@ -1353,29 +1359,34 @@ identity created for this integration. This is exactly the "one identity,
 shared across whatever this environment's api/web workloads need" model
 Phase 5B's own module comment already described.
 
-### What this phase does NOT do
+### What Phase 5C-3D itself did NOT do (application-side migration since implemented)
 
-- **Does not modify application code.** `AzureOpenAIProvider` in
-  `app/ai/provider.py` is untouched; it still constructs
-  `AsyncAzureOpenAI(api_key=...)`. With `local_auth_enabled = false`, that
-  code path would fail authentication against a real deployed account today —
-  which is expected and harmless, since no Container App exists yet (Phase 6)
-  to actually run it against this account.
-- **Does not create any secret.** No `azurerm_key_vault_secret` for Azure
+Phase 5C-3D, as originally shipped, was infrastructure only:
+
+- **Did not modify application code.** `AzureOpenAIProvider` in
+  `app/ai/provider.py` still constructed `AsyncAzureOpenAI(api_key=...)`
+  unconditionally. With `local_auth_enabled = false`, that code path would
+  have failed authentication against a real deployed account — harmless at
+  the time, since no Container App existed yet (Phase 6) to run it.
+- **Did not create any secret.** No `azurerm_key_vault_secret` for Azure
   OpenAI, no API key written anywhere, no Terraform output exposing key
   material — confirmed by this module's own `outputs.tf` exposing only `id`,
-  `name`, `endpoint`, `deployment_name`, `location`.
-- **Does not create Container Apps** or wire the endpoint/deployment name into
-  any running workload — there is nothing running yet for this infrastructure
-  to serve.
+  `name`, `endpoint`, `deployment_name`, `location`. Still true; unchanged.
+- **Did not create Container Apps** or wire the endpoint/deployment name into
+  any running workload. Still true, still Phase 6's job.
 
-**Phase 5C-3E will**: add `azure-identity` as a dependency, change
-`AzureOpenAIProvider` to authenticate via this environment's Managed Identity
+**The application-side migration described above has since been implemented**
+(a separate, application-only change — no `.tf` file was touched by it):
+`azure-identity` was added as a dependency, `AzureOpenAIProvider` now
+authenticates via this environment's Managed Identity by default
 (`DefaultAzureCredential(managed_identity_client_id=...)` +
 `get_bearer_token_provider(..., "https://cognitiveservices.azure.com/.default")`
-feeding `AsyncAzureOpenAI(azure_ad_token_provider=...)`), and only then
-retire `AZURE_OPENAI_API_KEY` from application configuration entirely — per
-Phase 5C-3A's own audit findings and ordered implementation plan.
+feeding `AsyncAzureOpenAI(azure_ad_token_provider=...)`), and
+`AZURE_OPENAI_API_KEY` is now an explicit, optional fallback rather than a
+requirement — see `app/ai/provider.py`, docs/ai-architecture.md, and
+docs/security.md for the application-side detail this document doesn't
+duplicate. Per Phase 5C-3A's own audit findings and ordered implementation
+plan.
 
 ### Terraform state implications
 

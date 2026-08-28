@@ -131,9 +131,21 @@ class Settings(BaseSettings):
     AI_PROPOSAL_TTL_SECONDS: int = 86_400  # 24 hours
 
     AZURE_OPENAI_ENDPOINT: str | None = None
-    AZURE_OPENAI_API_KEY: str | None = None
     AZURE_OPENAI_API_VERSION: str = "2024-06-01"
     AZURE_OPENAI_DEPLOYMENT: str | None = None
+    # Optional, explicit fallback only — never required. Authentication defaults to
+    # Microsoft Entra ID (DefaultAzureCredential); see AzureOpenAIProvider. Setting this
+    # only matters if the Azure OpenAI resource's own `local_auth_enabled` has been
+    # deliberately overridden to allow it (the Terraform default is `false` in every
+    # environment — see docs/infrastructure/terraform.md's Azure OpenAI section).
+    AZURE_OPENAI_API_KEY: str | None = None
+    # Client ID of the User Assigned Managed Identity to authenticate as when deployed
+    # (Container Apps sets this from the identity Terraform already created — see
+    # docs/infrastructure/terraform.md's Managed Identity section). Not a secret — an
+    # identity's public application ID, not a credential. Leave unset for local
+    # development: DefaultAzureCredential falls through to the developer's own
+    # `az login` session when no managed identity is present to select.
+    AZURE_CLIENT_ID: str | None = None
 
     # --- Logging ----------------------------------------------------------
     LOG_LEVEL: str = "INFO"
@@ -177,13 +189,19 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _validate_provider_credentials(self) -> Settings:
-        """Azure credentials are required only when Azure is actually selected."""
+        """Azure configuration is required only when Azure is actually selected.
+
+        AZURE_OPENAI_API_KEY is deliberately *not* in this list — authentication
+        defaults to Microsoft Entra ID (AzureOpenAIProvider's DefaultAzureCredential
+        path), which needs no application-level credential value at all beyond the
+        endpoint/deployment below. The API key remains an optional, explicit fallback,
+        never a requirement.
+        """
         if self.AI_PROVIDER is AIProvider.AZURE_OPENAI:
             missing = [
                 name
                 for name in (
                     "AZURE_OPENAI_ENDPOINT",
-                    "AZURE_OPENAI_API_KEY",
                     "AZURE_OPENAI_DEPLOYMENT",
                 )
                 if not getattr(self, name)

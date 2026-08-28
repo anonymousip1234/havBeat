@@ -80,23 +80,34 @@ the effective limit multiplies by the number of replicas behind a load balancer.
 
 ### Azure OpenAI (only when `AI_PROVIDER=azure_openai`)
 
+**Authentication defaults to Microsoft Entra ID** (a User Assigned Managed Identity when
+deployed, the developer's own `az login` session locally) via `DefaultAzureCredential` —
+no application-level credential value is required for this by default. `AZURE_OPENAI_API_KEY`
+is an explicit, optional fallback only, never read unless you set it yourself; the Azure
+OpenAI resource itself has API-key auth disabled by Terraform default in every environment
+(`local_auth_enabled = false`), so a key alone won't authenticate against a real deployed
+resource unless that's been deliberately overridden.
+
 | Variable | Type | Default | Notes |
 | --- | --- | --- | --- |
-| `AZURE_OPENAI_ENDPOINT` | str \| null | `null` | e.g. `https://my-resource.openai.azure.com`. |
-| `AZURE_OPENAI_API_KEY` | str \| null | `null` | **Secret.** Never commit. |
+| `AZURE_OPENAI_ENDPOINT` | str \| null | `null` | e.g. `https://my-resource.openai.azure.com`. **Required** when Azure is selected. |
+| `AZURE_OPENAI_DEPLOYMENT` | str \| null | `null` | Deployment name, used as the model id. **Required** when Azure is selected. |
 | `AZURE_OPENAI_API_VERSION` | str | `2024-06-01` | |
-| `AZURE_OPENAI_DEPLOYMENT` | str \| null | `null` | Deployment name, used as the model id. |
+| `AZURE_CLIENT_ID` | str \| null | `null` | Client ID of the User Assigned Managed Identity to authenticate as. Not a secret — an identity's public application ID. Set by the deployed Container App (from the identity Terraform already created); leave unset locally. |
+| `AZURE_OPENAI_API_KEY` | str \| null | `null` | **Secret if set.** Optional fallback only — see above. Never commit a real value. |
 
-These are validated **only** when Azure is actually selected. Selecting it without all
-three raises a startup error naming the missing ones:
+`AZURE_OPENAI_ENDPOINT`/`AZURE_OPENAI_DEPLOYMENT` are validated **only** when Azure is
+actually selected. Selecting it without both raises a startup error naming the missing
+ones:
 
 ```
-AI_PROVIDER=azure_openai requires: AZURE_OPENAI_API_KEY. Use AI_PROVIDER=mock for local
-development and tests.
+AI_PROVIDER=azure_openai requires: AZURE_OPENAI_ENDPOINT, AZURE_OPENAI_DEPLOYMENT. Use
+AI_PROVIDER=mock for local development and tests.
 ```
 
-While `AI_PROVIDER=mock`, the `openai` SDK is never imported and these values are never
-read. That is what lets the app, its tests, and CI run with no model credentials at all.
+While `AI_PROVIDER=mock`, neither the `openai` nor `azure-identity` SDK is ever imported
+and none of these values are read. That is what lets the app, its tests, and CI run with
+no model credentials — Entra ID or key — at all.
 The SDK itself is an optional extra (`pip install -e ".[azure]"`).
 
 ## Logging

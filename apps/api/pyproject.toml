@@ -37,9 +37,13 @@ dev = [
     "mypy>=1.10",
 ]
 # Only needed when AI_PROVIDER=azure_openai. Deliberately optional so that
-# neither the app nor CI depends on the OpenAI SDK to run.
+# neither the app nor CI depends on either SDK to run.
+# azure-identity: Microsoft Entra ID authentication (DefaultAzureCredential +
+# get_bearer_token_provider) — the default auth path as of the Managed Identity
+# migration; AZURE_OPENAI_API_KEY is now only an explicit opt-in fallback.
 azure = [
     "openai>=1.30",
+    "azure-identity>=1.19",
 ]
 
 [build-system]

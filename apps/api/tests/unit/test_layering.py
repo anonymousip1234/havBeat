@@ -127,24 +127,28 @@ def test_ai_tools_go_through_services_not_repositories_for_owned_data() -> None:
         )
 
 
-def test_openai_sdk_is_never_imported_at_module_scope() -> None:
-    """`AI_PROVIDER=mock` must work with the `openai` package absent entirely.
+def test_optional_ai_sdks_are_never_imported_at_module_scope() -> None:
+    """`AI_PROVIDER=mock` must work with `openai` and `azure-identity` absent entirely.
 
-    A module-scope `import openai` anywhere would make the optional dependency mandatory and
-    break the guarantee that tests and CI need no Azure credentials.
+    A module-scope `import openai` or `import azure...` anywhere would make an optional
+    dependency mandatory and break the guarantee that tests and CI need no Azure
+    credentials. `azure-identity` (Microsoft Entra ID authentication for
+    `AzureOpenAIProvider`) is exactly as optional as `openai` always was — same reasoning,
+    same enforcement.
     """
     for path in python_files("ai", "services", "api", "core"):
         for name in module_scope_imports(path):
-            assert not name.startswith("openai"), (
+            assert not name.startswith(("openai", "azure")), (
                 f"{path.name} imports {name} at module scope; import it inside the "
-                "AzureOpenAIProvider constructor instead."
+                "AzureOpenAIProvider constructor (or _build_azure_ad_token_provider) instead."
             )
 
 
-def test_app_imports_cleanly_without_the_openai_package() -> None:
-    """Importing the whole app must not require `openai` to be installed.
+def test_app_imports_cleanly_without_the_optional_ai_sdks() -> None:
+    """Importing the whole app must not require `openai` or `azure-identity` to be installed.
 
-    Simulated by blocking the module in `sys.modules` and re-importing the AI layer.
+    Simulated by blocking both packages in `sys.modules` and re-importing the AI layer —
+    together, since a real fresh install without the `azure` extra lacks both at once.
     """
     import builtins
     import importlib
@@ -152,8 +156,8 @@ def test_app_imports_cleanly_without_the_openai_package() -> None:
     real_import = builtins.__import__
 
     def _blocked(name: str, *args: object, **kwargs: object):  # noqa: ANN202
-        if name == "openai" or name.startswith("openai."):
-            raise ImportError("openai is not installed (simulated)")
+        if name.startswith(("openai", "azure")):
+            raise ImportError(f"{name} is not installed (simulated)")
         return real_import(name, *args, **kwargs)  # type: ignore[arg-type]
 
     builtins.__import__ = _blocked

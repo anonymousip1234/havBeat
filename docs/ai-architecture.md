@@ -73,11 +73,20 @@ does.
 
 ### `AzureOpenAIProvider`
 
-Used only when `AI_PROVIDER=azure_openai`. The `openai` SDK is imported **inside the
-constructor**, never at module scope, so importing the AI layer cannot fail or reach the
-network when the SDK is absent. It is an optional extra (`pip install -e ".[azure]"`), and
-`tests/unit/test_layering.py` asserts that no module-scope `import openai` exists anywhere and
-that the whole app still imports with the package blocked.
+Used only when `AI_PROVIDER=azure_openai`. Both the `openai` and `azure-identity` SDKs are
+imported **inside the constructor** (and inside `_build_azure_ad_token_provider`), never at
+module scope, so importing the AI layer cannot fail or reach the network when either SDK is
+absent. Both are the same optional extra (`pip install -e ".[azure]"`), and
+`tests/unit/test_layering.py` asserts that no module-scope `import openai`/`import azure...`
+exists anywhere and that the whole app still imports with both packages blocked.
+
+**Authenticates via Microsoft Entra ID by default** — `DefaultAzureCredential` (a User
+Assigned Managed Identity when deployed, the developer's own `az login` session locally),
+requesting a bearer token scoped to `https://cognitiveservices.azure.com/.default`, fed to
+the SDK as an `azure_ad_token_provider`. `AZURE_OPENAI_API_KEY` is an explicit, optional
+fallback only — set it, and the provider uses key auth instead; leave it unset (the normal
+case), and no application-level credential value is needed at all. See
+`tests/unit/test_azure_openai_auth.py` and docs/security.md's "Secrets" section.
 
 ## Tools
 

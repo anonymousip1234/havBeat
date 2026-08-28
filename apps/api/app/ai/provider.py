@@ -6,10 +6,18 @@ Two implementations:
   It routes on keywords in the latest user message and emits well-formed, evidence-linked
   structured output derived from whatever the tools actually returned. This is what the
   test suite and CI run against, which is why neither ever needs Azure credentials.
-* :class:`AzureOpenAIProvider` — the real thing. The ``openai`` SDK is imported **inside**
-  the constructor, never at module scope, so importing this module (which
-  `app.ai.orchestrator` always does) cannot fail or reach the network when the SDK is
-  absent or unconfigured.
+* :class:`AzureOpenAIProvider` — the real thing. Both the ``openai`` and ``azure-identity``
+  SDKs are imported **inside** the constructor, never at module scope, so importing this
+  module (which `app.ai.orchestrator` always does) cannot fail or reach the network when
+  either SDK is absent or unconfigured.
+
+  Authenticates via Microsoft Entra ID by default (a User Assigned Managed Identity when
+  deployed, the developer's own `az login` session locally) — see
+  :func:`_build_azure_ad_token_provider`. ``AZURE_OPENAI_API_KEY`` is an explicit, optional
+  fallback only, never required: the Azure OpenAI resource itself has API-key auth
+  disabled (`local_auth_enabled = false`) in every environment by Terraform default, so a
+  key would not even authenticate against a real deployed resource unless that were
+  deliberately overridden (see docs/infrastructure/terraform.md's Azure OpenAI section).
 """
 
 from __future__ import annotations
@@ -18,6 +26,7 @@ import copy
 import json
 import re
 import uuid
+from collections.abc import Callable, Coroutine
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Any, Protocol, runtime_checkable
@@ -27,6 +36,11 @@ from app.core.exceptions import AIUnavailableError
 from app.core.logging import get_logger
 
 logger = get_logger(__name__)
+
+#: Azure AD scope requested for the bearer token used to call Azure OpenAI as this
+#: identity. Matches the "Cognitive Services OpenAI User" RBAC role's own resource
+#: audience — see docs/infrastructure/terraform.md's Azure OpenAI section.
+AZURE_OPENAI_TOKEN_SCOPE = "https://cognitiveservices.azure.com/.default"
 
 
 # --------------------------------------------------------------------------- #
@@ -640,15 +654,17 @@ class MockLLMProvider:
 
 
 class AzureOpenAIProvider:
-    """Real Azure OpenAI backend, used only when ``AI_PROVIDER=azure_openai``."""
+    """Real Azure OpenAI backend, used only when ``AI_PROVIDER=azure_openai``.
+
+    See this module's own docstring for the authentication model: Microsoft Entra ID by
+    default, ``AZURE_OPENAI_API_KEY`` as an explicit, optional fallback only.
+    """
 
     name = "azure_openai"
 
     def __init__(self, config: Settings | None = None) -> None:
         cfg = config or settings
-        if not (
-            cfg.AZURE_OPENAI_ENDPOINT and cfg.AZURE_OPENAI_API_KEY and cfg.AZURE_OPENAI_DEPLOYMENT
-        ):
+        if not (cfg.AZURE_OPENAI_ENDPOINT and cfg.AZURE_OPENAI_DEPLOYMENT):
             raise AIUnavailableError("Azure OpenAI is selected but not fully configured.")
 
         # Imported here, not at module scope: `openai` is an optional dependency and this
@@ -661,12 +677,25 @@ class AzureOpenAIProvider:
             ) from exc
 
         self.model = cfg.AZURE_OPENAI_DEPLOYMENT
-        self._client = AsyncAzureOpenAI(
-            azure_endpoint=cfg.AZURE_OPENAI_ENDPOINT,
-            api_key=cfg.AZURE_OPENAI_API_KEY,
-            api_version=cfg.AZURE_OPENAI_API_VERSION,
-            timeout=cfg.AI_REQUEST_TIMEOUT_SECONDS,
-        )
+
+        if cfg.AZURE_OPENAI_API_KEY:
+            # Explicit, optional fallback — never the default path. Only actually usable
+            # against a real deployed resource if `local_auth_enabled` has been
+            # deliberately overridden away from Terraform's `false` default; see this
+            # module's own docstring.
+            self._client = AsyncAzureOpenAI(
+                azure_endpoint=cfg.AZURE_OPENAI_ENDPOINT,
+                api_key=cfg.AZURE_OPENAI_API_KEY,
+                api_version=cfg.AZURE_OPENAI_API_VERSION,
+                timeout=cfg.AI_REQUEST_TIMEOUT_SECONDS,
+            )
+        else:
+            self._client = AsyncAzureOpenAI(
+                azure_endpoint=cfg.AZURE_OPENAI_ENDPOINT,
+                azure_ad_token_provider=_build_azure_ad_token_provider(cfg),
+                api_version=cfg.AZURE_OPENAI_API_VERSION,
+                timeout=cfg.AI_REQUEST_TIMEOUT_SECONDS,
+            )
 
     async def complete(
         self,
@@ -781,6 +810,56 @@ class AzureOpenAIProvider:
                 ],
             }
         return {"role": message.role, "content": message.content}
+
+
+def _build_azure_ad_token_provider(cfg: Settings) -> Callable[[], Coroutine[Any, Any, str]]:
+    """Construct the async bearer-token callable ``AsyncAzureOpenAI`` expects.
+
+    Factored out of :meth:`AzureOpenAIProvider.__init__` so tests can exercise credential
+    construction directly (asserting what it was built with) without needing a real Entra
+    ID identity, a network call, or even a real ``AsyncAzureOpenAI`` client — see
+    ``tests/unit/test_azure_openai_auth.py``.
+
+    ``DefaultAzureCredential`` resolves to whichever identity is actually available, with
+    no code branching on environment required:
+
+    * **Deployed** (a Container App): its attached User Assigned Managed Identity — Azure
+      Container Apps sets the ``AZURE_CLIENT_ID`` environment variable to that identity's
+      client ID when it's configured as the app's default identity (see
+      docs/infrastructure/terraform.md's Managed Identity section for where that client ID
+      comes from — Phase 5B's ``modules/identity`` output, unchanged by this migration).
+    * **Local development**: falls through ``DefaultAzureCredential``'s own credential
+      chain to the developer's own ``az login`` session (via ``AzureCliCredential``) —
+      nothing application-specific to configure; ``AZURE_CLIENT_ID`` is simply absent.
+
+    ``managed_identity_client_id`` is passed explicitly here (`cfg.AZURE_CLIENT_ID`, which
+    may be ``None``) rather than relying on ``DefaultAzureCredential`` reading
+    ``AZURE_CLIENT_ID`` from the process environment itself. Both end up equivalent in
+    practice — verified, not assumed, against ``azure-identity``'s own installed docstring:
+    *"Defaults to the value of the environment variable AZURE_CLIENT_ID, if any."* — but
+    being explicit here means this function's behavior is a direct, visible function of
+    ``cfg`` alone, not an implicit dependency on ``os.environ`` a test would have to
+    separately monkeypatch.
+
+    Constructing the credential and wrapping it in a token provider makes **no network
+    call and acquires no token** — ``get_bearer_token_provider`` only returns a callable;
+    the real Azure OpenAI SDK invokes it (and it resolves an identity) lazily, on the
+    first actual request. This is why this function is safe to call, and to unit test,
+    with no real Azure environment present.
+    """
+    try:
+        from azure.identity.aio import DefaultAzureCredential, get_bearer_token_provider
+    except ImportError as exc:  # pragma: no cover - depends on optional extra
+        raise AIUnavailableError(
+            "AI_PROVIDER=azure_openai without AZURE_OPENAI_API_KEY requires Microsoft Entra "
+            "ID authentication, which needs the 'azure' extra (adds azure-identity): "
+            "pip install -e '.[azure]'. Alternatively, set AZURE_OPENAI_API_KEY as an "
+            "explicit fallback (only usable if the account's local_auth_enabled has been "
+            "deliberately overridden)."
+        ) from exc
+
+    credential = DefaultAzureCredential(managed_identity_client_id=cfg.AZURE_CLIENT_ID)
+    return get_bearer_token_provider(credential, AZURE_OPENAI_TOKEN_SCOPE)
 
 
 # --------------------------------------------------------------------------- #

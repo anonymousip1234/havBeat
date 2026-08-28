@@ -152,9 +152,14 @@ summary:
 - `.env` is gitignored; `.env.example` contains placeholders only.
 - No secret is logged. Audit `context` and log `extra` fields carry ids and counts only.
 - The API never serialises `password_hash`.
-- `AZURE_OPENAI_API_KEY` is read only when `AI_PROVIDER=azure_openai`. Elimination via
-  Managed Identity/Entra ID auth is a separate, later phase — see
-  docs/infrastructure/terraform.md's Managed Identity section.
+- **Azure OpenAI authentication defaults to Microsoft Entra ID**, not an API key —
+  `AzureOpenAIProvider` authenticates via `DefaultAzureCredential` (a User Assigned
+  Managed Identity when deployed, the developer's own `az login` session locally), so no
+  application-level credential value is required by default. `AZURE_OPENAI_API_KEY` is
+  read only if you explicitly set it, as an opt-in fallback — never required, and not
+  even functional against a real deployed Azure OpenAI resource unless its
+  `local_auth_enabled` has been deliberately overridden away from Terraform's `false`
+  default (see docs/infrastructure/terraform.md's Azure OpenAI section).
 
 ### JWT_SECRET
 
