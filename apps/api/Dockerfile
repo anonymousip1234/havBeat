@@ -25,7 +25,15 @@ ENV PATH="/opt/venv/bin:$PATH"
 COPY pyproject.toml ./
 # A minimal package tree is required for `pip install .` to resolve the project.
 RUN mkdir -p app && touch app/__init__.py README.md
-RUN pip install .
+# The `azure` extra (openai, azure-identity) is installed unconditionally here —
+# this is the real deployment image, and AzureOpenAIProvider needs both packages
+# whenever AI_PROVIDER=azure_openai is actually selected at runtime. This does not
+# weaken the mock-by-default posture CLAUDE.md requires: both SDKs are imported
+# only inside AzureOpenAIProvider's own constructor (never at module scope), so
+# AI_PROVIDER=mock still touches neither package, and neither CI nor the test
+# suite builds or runs this image at all (CI installs the `dev` extra directly
+# into a Python environment — see .github/workflows/api-ci.yml).
+RUN pip install '.[azure]'
 
 # ---------------------------------------------------------------------------
 # Runtime: no build tools, non-root user.
