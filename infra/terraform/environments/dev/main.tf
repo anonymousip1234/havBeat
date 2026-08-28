@@ -384,6 +384,15 @@ module "container_apps_api" {
     AZURE_CLIENT_ID         = module.identity.client_id
     LOG_LEVEL               = "INFO"
     LOG_FORMAT              = "json"
+    # Was left at Settings' own built-in default (30s) — verified live to be
+    # too tight for this assistant's own architecture: app.ai.orchestrator
+    # runs a tool-calling loop of up to AI_MAX_TOOL_ITERATIONS (6) sequential
+    # Azure OpenAI round-trips per turn, and a single SDK-internal 429 retry
+    # backoff alone can consume 7-15s of that budget — every real turn in
+    # testing hit the 30s ceiling and tripped the circuit breaker
+    # (AI_CIRCUIT_BREAKER_THRESHOLD=5 consecutive failures -> 60s lockout),
+    # independent of whether azure_openai_deployment_capacity was enough.
+    AI_REQUEST_TIMEOUT_SECONDS = "60"
     # Deliberately NOT module.container_apps_web.fqdn: that would create a
     # real cycle (web's own API_BASE_URL below needs container_apps_api.fqdn
     # in return — verified: `terraform validate` rejects the direct-reference
