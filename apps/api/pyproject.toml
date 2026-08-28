@@ -41,9 +41,19 @@ dev = [
 # azure-identity: Microsoft Entra ID authentication (DefaultAzureCredential +
 # get_bearer_token_provider) — the default auth path as of the Managed Identity
 # migration; AZURE_OPENAI_API_KEY is now only an explicit opt-in fallback.
+# aiohttp: discovered live, not from documentation — azure.identity.aio's
+# DefaultAzureCredential (specifically its ManagedIdentityCredential ->
+# AppServiceCredential path) builds an async HTTP pipeline that lazily imports
+# aiohttp for its transport. azure-identity does not declare this as a hard
+# dependency of its own, so without it here, credential construction fails
+# with a bare "ImportError: aiohttp package is not installed" the moment a
+# real Managed Identity is actually used — every earlier check (import openai,
+# import azure.identity, both individually) passes fine, which is what made
+# this one easy to miss until an actual deployed Container App hit it.
 azure = [
     "openai>=1.30",
     "azure-identity>=1.19",
+    "aiohttp>=3.9",
 ]
 
 [build-system]
