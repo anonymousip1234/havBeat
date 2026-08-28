@@ -6,12 +6,61 @@ import json
 from enum import StrEnum
 from functools import lru_cache
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Final
 
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 API_DIR = Path(__file__).resolve().parents[2]
+
+# --------------------------------------------------------------------------- #
+# JWT secret strength, enforced only when ENVIRONMENT is production — see
+# Settings._validate_jwt_secret_for_production below and docs/security.md's
+# "Secrets" section for the full rationale. Kept deliberately coarse: this is a
+# minimum-entropy floor for an HMAC signing key, not a composition policy (no
+# "must contain a digit/symbol/uppercase" rule) — the kind of rigid password
+# policy that tends to reject legitimate high-entropy values in some future key
+# format without actually stopping a weak one chosen to satisfy it.
+# --------------------------------------------------------------------------- #
+
+#: Exact values known to be non-secret: this codebase's own dev fallback
+#: (below) and .env.example's own placeholder text. A real generated secret
+#: (e.g. `secrets.token_urlsafe(64)`) will never coincidentally equal either.
+_INSECURE_JWT_SECRETS: Final[frozenset[str]] = frozenset(
+    {
+        "dev-only-insecure-secret-change-me",
+        "replace-me-with-a-long-random-value-at-least-32-chars",
+    }
+)
+
+#: Matches the "at least 32 chars" guidance already given in .env.example's own
+#: generation command — not a new number invented for this check.
+MIN_JWT_SECRET_LENGTH: Final[int] = 32
+
+#: A coarse degeneracy filter (e.g. rejects "aaaa...a" or "abab...ab" repeated
+#: to length), not a real entropy estimate. A `token_urlsafe`-style secret of
+#: MIN_JWT_SECRET_LENGTH or more draws from a 64+ symbol alphabet and will
+#: clear this by a wide margin; this only exists to catch a value someone
+#: typed by hand to satisfy the length check above without it actually being
+#: random.
+MIN_JWT_SECRET_UNIQUE_CHARS: Final[int] = 8
+
+
+def _jwt_secret_weakness(value: str) -> str | None:
+    """Return why ``value`` is unsafe for production, or ``None`` if it's fine.
+
+    Never includes ``value`` itself in the returned reason — callers use this
+    to build an error message, and that message must never expose the secret.
+    """
+    if not value:
+        return "it is empty"
+    if value in _INSECURE_JWT_SECRETS:
+        return "it matches a known placeholder/default value"
+    if len(value) < MIN_JWT_SECRET_LENGTH:
+        return f"it is shorter than the required {MIN_JWT_SECRET_LENGTH} characters"
+    if len(set(value)) < MIN_JWT_SECRET_UNIQUE_CHARS:
+        return "it does not contain enough distinct characters"
+    return None
 
 
 class AIProvider(StrEnum):
@@ -143,6 +192,32 @@ class Settings(BaseSettings):
                 raise ValueError(
                     f"AI_PROVIDER=azure_openai requires: {', '.join(missing)}. "
                     "Use AI_PROVIDER=mock for local development and tests."
+                )
+        return self
+
+    @model_validator(mode="after")
+    def _validate_jwt_secret_for_production(self) -> Settings:
+        """Fail closed at startup rather than sign real tokens with a weak secret.
+
+        Scoped to ``ENVIRONMENT=production``/``prod`` only (``is_production``) —
+        local development and tests keep using the insecure fallback default or
+        their own ``.env`` value, unrestricted; see docs/security.md's "Secrets"
+        section for why staging isn't gated by this check yet.
+
+        The raised message describes *why* the configured value is rejected
+        (empty / a known placeholder / too short / too low-entropy) and never
+        includes the value itself — it must stay actionable without becoming a
+        second place the secret could leak (a crash log, a CI failure output).
+        """
+        if self.is_production:
+            reason = _jwt_secret_weakness(self.JWT_SECRET)
+            if reason is not None:
+                raise ValueError(
+                    f"JWT_SECRET is unsafe for ENVIRONMENT=production ({reason}). Generate a "
+                    'strong secret (e.g. `python -c "import secrets; '
+                    "print(secrets.token_urlsafe(64))\"`) and set it via your deployment's "
+                    "secret store — never a placeholder, the development default, or a "
+                    "hand-typed value. Refusing to start rather than sign tokens with it."
                 )
         return self
 

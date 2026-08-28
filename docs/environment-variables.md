@@ -32,7 +32,7 @@ block the event loop under load.
 
 | Variable | Type | Default | Notes |
 | --- | --- | --- | --- |
-| `JWT_SECRET` | str | dev placeholder | **Set this in every real deployment.** Also keys the HMAC used to digest refresh tokens, so rotating it invalidates all sessions. |
+| `JWT_SECRET` | str | dev placeholder | **Set this in every real deployment.** Also keys the HMAC used to digest refresh tokens, so rotating it invalidates all sessions. **Enforced, not just documented, as of Phase 5C-2**: when `ENVIRONMENT=production`, startup fails closed if this is missing, empty, a known placeholder/default, shorter than 32 characters, or low-entropy — see `app/core/config.py`'s `_validate_jwt_secret_for_production` and docs/security.md's "Secrets" section. Not yet enforced for `staging`. |
 | `JWT_ALGORITHM` | str | `HS256` | |
 | `JWT_ACCESS_TTL` | int (s) | `900` | Access-token lifetime (15 minutes). |
 | `JWT_REFRESH_TTL` | int (s) | `2592000` | Refresh-token lifetime (30 days). |
@@ -122,7 +122,7 @@ stray value in your shell cannot make tests reach a real model.
 
 ## Deployment checklist
 
-- [ ] `JWT_SECRET` is a fresh high-entropy value from a secret manager.
+- [ ] `JWT_SECRET` is a fresh high-entropy value from a secret manager. (`ENVIRONMENT=production` now refuses to start otherwise — see above — but generate a real one anyway rather than relying on the check to merely reject a bad one.)
 - [ ] `DATABASE_URL` points at managed PostgreSQL with TLS.
 - [ ] `CORS_ORIGINS` lists only your real frontend origins.
 - [ ] `LOG_FORMAT=json`, `DB_ECHO=false`, `DEBUG=false`.

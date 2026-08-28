@@ -150,11 +150,60 @@ summary:
 ## Secrets
 
 - `.env` is gitignored; `.env.example` contains placeholders only.
-- `JWT_SECRET` must be set from a secret manager in any real deployment. Rotating it
-  invalidates all access tokens *and* all refresh-token digests.
 - No secret is logged. Audit `context` and log `extra` fields carry ids and counts only.
 - The API never serialises `password_hash`.
-- `AZURE_OPENAI_API_KEY` is read only when `AI_PROVIDER=azure_openai`.
+- `AZURE_OPENAI_API_KEY` is read only when `AI_PROVIDER=azure_openai`. Elimination via
+  Managed Identity/Entra ID auth is a separate, later phase — see
+  docs/infrastructure/terraform.md's Managed Identity section.
+
+### JWT_SECRET
+
+**Ownership**: application configuration only. Unlike the PostgreSQL administrator
+password (Phase 5C-1, Terraform-generated), `JWT_SECRET`'s plaintext value is never
+created by, passed to, or knowable from Terraform — no `random_password`, no
+`azurerm_key_vault_secret`, no Terraform variable, output, or state entry holds it, in
+any environment. This is a deliberate architectural choice (Phase 5C-2), not an
+oversight: a JWT signing key is a pure application-runtime concern with nothing for
+Azure's control plane to provision *from* it, unlike the Postgres password Azure itself
+requires at server-creation time.
+
+**Bootstrap**: a human operator generates the value locally and writes it directly into
+each environment's own Key Vault via the Azure CLI — never through Terraform, never
+committed anywhere. The full step-by-step procedure (including Windows/PowerShell
+considerations) is in docs/infrastructure/terraform.md's "JWT Secret Bootstrap" section.
+
+**Secret name**: `jwt-secret`, the same logical name in every environment's vault — the
+*vault* is what provides environment isolation (Phase 5A/5B), not a per-environment
+secret-naming scheme. `dev`'s `jwt-secret` and `prod`'s `jwt-secret` are two entirely
+independent values that happen to share a name; nothing links or copies one to the
+other.
+
+**Who can do what**: the bootstrap operator needs a Key Vault data-plane **write** role
+(`Key Vault Secrets Officer`) on the target vault, granted manually and out-of-band —
+Terraform does not and should not grant this (see docs/infrastructure/terraform.md for
+why automating your own write access from inside the thing you're applying is an
+anti-pattern). The running application's Managed Identity already holds only
+`Key Vault Secrets Officer`'s read-only counterpart, `Key Vault Secrets User`
+(Phase 5B) — it can read `jwt-secret` once Container Apps wire up a Key Vault
+reference (Phase 6), never write or overwrite it.
+
+**Production hardening (Phase 5C-2)**: `ENVIRONMENT=production` now fails closed at
+startup — not just at a documentation checklist — if `JWT_SECRET` is missing, empty,
+equal to a known placeholder/default value, shorter than 32 characters, or has too few
+distinct characters to plausibly be a generated secret. The failure message names *why*
+the value was rejected and never includes the value itself. This check is **not yet
+applied to `staging`** — a deliberate, narrower scope for this phase, not an omission;
+widening it is a candidate for a later phase, done deliberately rather than silently.
+Local development and tests are entirely unaffected and keep using the insecure
+`dev-only-insecure-secret-change-me` fallback or their own `.env` value.
+
+**Rotation blast radius, unchanged by this phase**: `JWT_SECRET` keys both JWT
+signing/verification *and* the HMAC used to digest stored refresh tokens (see
+Authentication above). Rotating it therefore invalidates **all access tokens and all
+refresh-token digests simultaneously** — every user is forced to fully re-authenticate,
+not gracefully re-issued a token under a new key. There is no key ID (`kid`)/keyring
+support today, so rotation cannot be staged with an overlap window; introducing one is
+explicitly deferred, not part of this phase.
 
 ## Transport and headers
 
