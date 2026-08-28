@@ -119,6 +119,11 @@ terraform.rc
 !*.tfvars.example
 backend.hcl
 !backend.hcl.example
+# Saved plan files (`terraform plan -out=...`) are a binary serialization of the
+# full planned state, sensitive values included (Terraform only redacts `sensitive`
+# values from CLI/log *output* — a saved plan file itself still carries them in
+# full, since `apply` needs them) — never committed, same reasoning as *.tfstate.
+*.tfplan
 
 # ---------------------------------------------------------------------------
 # Local data / logs
@@ -126,3 +131,8 @@ backend.hcl
 *.log
 pgdata/
 .deepeval/
+
+# ---------------------------------------------------------------------------
+# Claude Code — personal, machine-specific overrides (permission grants, etc.)
+# ---------------------------------------------------------------------------
+.claude/settings.local.json
