@@ -82,13 +82,28 @@ resource "azurerm_postgresql_flexible_server" "this" {
 
   depends_on = [azurerm_private_dns_zone_virtual_network_link.postgres]
 
-  # No `lifecycle.ignore_changes` here deliberately: an earlier draft ignored
-  # changes to `administrator_password`, intended to dodge a possible
-  # provider read-back quirk — but that wasn't a verified fact, and the actual
-  # effect would have been silently blocking legitimate password rotation via
+  # `zone` only, and only for a verified reason: `var.zone` defaults to null
+  # ("let Azure choose" — see variables.tf), Azure then assigns a real zone
+  # (e.g. "3") at creation, and the installed azurerm provider models `zone`
+  # as Optional but *not* Computed (confirmed directly against this project's
+  # own provider schema — contrast `sku_name`, which is both, and never
+  # produces this diff). Without `ignore_changes`, every subsequent plan
+  # proposes reverting Azure's real, working zone assignment back to null —
+  # a genuine in-place update with no functional benefit, not a cosmetic
+  # state-only normalization. This is a documented azurerm-provider modeling
+  # gap for this exact attribute, not a mistake in this module's config.
+  #
+  # Deliberately NOT extended to `administrator_password`: an earlier draft
+  # ignored changes there too, intended to dodge a possible provider
+  # read-back quirk — but that wasn't a verified fact, and the actual effect
+  # would have been silently blocking legitimate password rotation via
   # `TF_VAR_postgres_administrator_password`, which is worse than the
-  # hypothetical problem it was guessing at. If a real spurious-diff issue
-  # shows up in practice, address it then, informed by what actually happens.
+  # hypothetical problem it was guessing at. `zone`'s case above, by
+  # contrast, is verified against the live schema and live state/Azure
+  # comparison, not guessed.
+  lifecycle {
+    ignore_changes = [zone]
+  }
 }
 
 # Dev only, and only when a firewall rule is actually needed — for_each over an
