@@ -1,6 +1,6 @@
-# One VNet, two subnets. No NSGs, no private endpoints, no delegation on the
-# Container Apps subnet — see the comments on each resource for why, and
-# docs/infrastructure/terraform.md for the full CIDR/subnet-sizing rationale.
+# One VNet, two subnets. No NSGs, no private endpoints — see the comments on
+# each resource for why, and docs/infrastructure/terraform.md for the full
+# CIDR/subnet-sizing rationale.
 
 resource "azurerm_virtual_network" "this" {
   name                = var.vnet_name
@@ -10,22 +10,34 @@ resource "azurerm_virtual_network" "this" {
   tags                = var.tags
 }
 
-# Reserved for the Container Apps environment's infrastructure subnet (Phase 6).
+# The Container Apps environment's infrastructure subnet (Phase 6).
 #
-# Deliberately NOT delegated to any service in this phase. Azure Container Apps'
-# exact subnet-delegation requirement (whether a delegation block is required at
-# all, and if so its precise name) depends on which Container Apps deployment mode
-# Phase 6 chooses (Consumption-only vs. workload-profiles) and the azurerm provider
-# version current at that time — unlike PostgreSQL Flexible Server's delegation
-# requirement below, which is long-standing and unambiguous, this is not something
-# to assert with confidence today. Phase 6 adds whatever delegation Azure's
-# provider schema actually requires when the Container Apps environment resource
-# itself is created, informed by its documentation at that time.
+# Delegated to Microsoft.App/environments — required, confirmed live, not
+# assumed from documentation. Phase 6 originally left this subnet
+# undelegated on the belief (from published Azure/Terraform guidance at the
+# time) that a Consumption-only environment must NOT be delegated, only a
+# Workload Profiles environment. That guidance turned out not to hold for
+# this subscription/API version: the real `terraform apply` failed with
+# `ManagedEnvironmentSubnetDelegationError: The subnet of the environment
+# must be delegated to the service 'Microsoft.App/environments'` — a live,
+# first-party rejection from Azure's own control plane, which is the
+# authority here over any secondary source. Same action
+# (`.../subnets/join/action`) as the Postgres subnet's own delegation below,
+# just a different service name.
 resource "azurerm_subnet" "container_apps" {
   name                 = "snet-container-apps"
   resource_group_name  = var.resource_group_name
   virtual_network_name = azurerm_virtual_network.this.name
   address_prefixes     = [var.container_apps_subnet_cidr]
+
+  delegation {
+    name = "container-apps-environment"
+
+    service_delegation {
+      name    = "Microsoft.App/environments"
+      actions = ["Microsoft.Network/virtualNetworks/subnets/join/action"]
+    }
+  }
 }
 
 # Delegated to Microsoft.DBforPostgreSQL/flexibleServers — this is Azure's actual,
@@ -38,6 +50,23 @@ resource "azurerm_subnet" "postgres" {
   resource_group_name  = var.resource_group_name
   virtual_network_name = azurerm_virtual_network.this.name
   address_prefixes     = [var.postgres_subnet_cidr]
+
+  # Required, not incidental — Azure itself adds this automatically the
+  # moment a Postgres Flexible Server is deployed in private/VNet-integrated
+  # mode into this subnet (confirmed live: dev's own subnet already has it,
+  # despite this resource never declaring it before). Verified against
+  # Microsoft's own documented reasoning, not guessed: a privately-networked
+  # Flexible Server needs connectivity to Azure Storage for backup and log
+  # archival, and this endpoint is how that traffic reaches Storage without
+  # leaving the subnet's private routing. Stated explicitly here for the same
+  # reason `require_secure_transport = "ON"` is asserted rather than left
+  # implicit in modules/postgres — and, verified directly against the
+  # installed provider schema, `service_endpoints` is Optional but NOT
+  # Computed on azurerm_subnet (the identical modeling gap already documented
+  # for `zone` on the Postgres server resource itself): leaving it undeclared
+  # means every future plan proposes silently removing a connection the
+  # server's own backups actually depend on, not a cosmetic normalization.
+  service_endpoints = ["Microsoft.Storage"]
 
   delegation {
     name = "postgres-flexible-server"

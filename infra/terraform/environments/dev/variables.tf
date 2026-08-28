@@ -198,3 +198,23 @@ variable "azure_openai_version_upgrade_option" {
   description = "OnceNewDefaultVersionAvailable | OnceCurrentVersionExpired | NoAutoUpgrade — see modules/azure-openai/variables.tf."
   default     = "OnceNewDefaultVersionAvailable"
 }
+
+# --- Container Apps -----------------------------------------------------
+# Phase 6. See modules/container-apps/variables.tf for the full reasoning
+# behind each of these staying REQUIRED (container_apps_image) or getting an
+# environment-level default here rather than inside the shared module
+# (container_apps_external_ingress) — same layering pattern this root already
+# uses for postgres_sku_name/key_vault_purge_protection_enabled/etc.: the
+# shared module stays neutral, each environment's own root makes the actual
+# call for itself.
+
+variable "container_apps_image" {
+  type        = string
+  description = "REQUIRED, no default — e.g. \"crhavbeatdev<suffix>.azurecr.io/havbeat-api:<git-sha>\". This module cannot invent an image that doesn't exist yet; a real image must already be pushed to crhavbeatdev<suffix> before this environment's first successful apply of module.container_apps."
+}
+
+variable "container_apps_external_ingress" {
+  type        = bool
+  description = "true for dev: the documented target architecture (docs/infrastructure/terraform.md) puts the API behind internal-only ingress once web's own Container App exists as the public entry point — but web's Container App does not exist in any phase built so far, so internal-only would make this environment's own first deployment unreachable and unverifiable. Revisit (flip to false) once web is deployed alongside it."
+  default     = true
+}

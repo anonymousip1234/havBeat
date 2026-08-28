@@ -142,3 +142,16 @@ output "azure_openai_deployment_name" {
   description = "The future AZURE_OPENAI_DEPLOYMENT value."
   value       = module.azure_openai.deployment_name
 }
+
+output "log_analytics_workspace_id" {
+  value = azurerm_log_analytics_workspace.container_apps.id
+}
+
+output "container_apps_environment_id" {
+  value = module.container_apps.environment_id
+}
+
+output "container_app_fqdn" {
+  description = "Only reachable when var.container_apps_external_ingress is true."
+  value       = module.container_apps.fqdn
+}

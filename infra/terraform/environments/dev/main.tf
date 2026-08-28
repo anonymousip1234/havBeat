@@ -1,21 +1,36 @@
-# Phase 4B: + PostgreSQL Flexible Server (public access, IP-restricted — see
-# variables.tf). Phase 5A: + Key Vault (vault only — no secrets, no identity,
-# no RBAC assignments yet). Phase 5B: + one User Assigned Managed Identity for
-# this environment, plus the two RBAC role assignments that grant it (only)
-# Key Vault Secrets User on this environment's vault and AcrPull on this
-# environment's registry. Phase 5C-1: the PostgreSQL administrator password is
-# now Terraform-generated (one `random_password`, never a human-supplied
-# `TF_VAR_postgres_administrator_password`) and the *same* generated value is
-# used both as PostgreSQL's own `administrator_password` and as this vault's
-# `postgres-admin-password` secret — never two independently generated
-# passwords. JWT_SECRET is untouched by this phase (see docs/infrastructure/
-# terraform.md's JWT Secret Bootstrap section). Phase 5C-3D: + one Azure
-# OpenAI account and model deployment for this environment, plus the role
-# assignment granting this environment's identity (only) Cognitive Services
-# OpenAI User on it — infrastructure only; the application still authenticates
-# with AZURE_OPENAI_API_KEY until Phase 5C-3E migrates it. Container Apps and
-# monitoring land starting Phase 6/7, each as a call to a module under
-# ../../modules/.
+# Phase 4B: + PostgreSQL Flexible Server. Phase 5A: + Key Vault (vault only —
+# no secrets, no identity, no RBAC assignments yet). Phase 5B: + one User
+# Assigned Managed Identity for this environment, plus the two RBAC role
+# assignments that grant it (only) Key Vault Secrets User on this
+# environment's vault and AcrPull on this environment's registry. Phase 5C-1:
+# the PostgreSQL administrator password is now Terraform-generated (one
+# `random_password`, never a human-supplied `TF_VAR_postgres_administrator_
+# password`) and the *same* generated value is used both as PostgreSQL's own
+# `administrator_password` and as this vault's `postgres-admin-password`
+# secret — never two independently generated passwords. JWT_SECRET is
+# untouched by this phase (see docs/infrastructure/terraform.md's JWT Secret
+# Bootstrap section). Phase 5C-3D: + one Azure OpenAI account and model
+# deployment for this environment, plus the role assignment granting this
+# environment's identity (only) Cognitive Services OpenAI User on it. Phase
+# 5C-3E migrated the application itself onto that identity (Microsoft Entra
+# ID / DefaultAzureCredential, apps/api/app/ai/provider.py) — AZURE_OPENAI_
+# API_KEY is now an explicit, optional fallback only, never required. Phase 6:
+# + Container Apps environment/app + a dedicated, manually-triggered
+# migration job (module.container_apps, below, both), a minimal Log
+# Analytics workspace for their logs, and a second Key Vault secret
+# (`database-url`) composed for the app's own DATABASE_URL setting.
+#
+# PostgreSQL initially stayed in public-access mode when Container Apps was
+# first stood up — a switch to private/VNet-integrated access is a genuine
+# destroy-and-recreate on Azure Flexible Server (no in-place public<->private
+# migration exists, verified against Microsoft's own documented behavior),
+# and that phase's own brief was explicit: do not do that automatically as a
+# side effect of standing up Container Apps. That switch has since happened,
+# as its own separate, deliberate operation, while the database was still
+# empty (module.postgres's delegated_subnet_id/vnet_id below) — Postgres is
+# now private, and module.container_apps (VNet-integrated into the same VNet
+# since it was first built) can reach it over private, in-VNet connectivity.
+# Monitoring beyond this one workspace lands starting Phase 7.
 
 locals {
   # Hardcoded, not a variable — see the comment in variables.tf for why.
@@ -108,18 +123,30 @@ module "postgres" {
   resource_group_name = module.resource_group.name
   location            = var.location
 
-  postgres_version              = var.postgres_version
-  sku_name                      = var.postgres_sku_name
-  storage_mb                    = var.postgres_storage_mb
-  backup_retention_days         = var.postgres_backup_retention_days
-  high_availability_mode        = var.postgres_high_availability_mode
-  database_name                 = var.postgres_database_name
-  administrator_login           = var.postgres_administrator_login
-  administrator_password        = random_password.postgres_admin.result
-  public_network_access_enabled = true
-  allowed_public_ips            = var.postgres_allowed_public_ips
-  # delegated_subnet_id / vnet_id left null — dev uses public access, not the
-  # private networking module.network built (staging/prod use that instead).
+  postgres_version       = var.postgres_version
+  sku_name               = var.postgres_sku_name
+  storage_mb             = var.postgres_storage_mb
+  backup_retention_days  = var.postgres_backup_retention_days
+  high_availability_mode = var.postgres_high_availability_mode
+  database_name          = var.postgres_database_name
+  administrator_login    = var.postgres_administrator_login
+  administrator_password = random_password.postgres_admin.result
+
+  # Private/VNet-integrated access — see this file's header comment for the
+  # full sequencing (Container Apps was stood up first with Postgres still
+  # public; this switch happened afterward, deliberately, as its own
+  # destroy-and-recreate, while the database was still empty). Reuses the
+  # snet-postgresql subnet module.network created back in Phase 4A
+  # specifically for this. public_network_access_enabled is left at the
+  # module's own default (false) rather than stated here — the module
+  # already forces it false whenever delegated_subnet_id is set
+  # (`local.use_private_access`), and stating it explicitly here would just
+  # be a second, redundant place that same decision could drift out of sync
+  # from. postgres_allowed_public_ips / the module's firewall-rule resource
+  # are now moot (private mode has no public firewall to configure).
+  delegated_subnet_id = module.network.postgres_subnet_id
+  vnet_id             = module.network.vnet_id
+
   enable_deletion_lock = false
 
   tags = merge(local.common_tags, { component = "data" })
@@ -161,6 +188,38 @@ module "key_vault" {
 resource "azurerm_key_vault_secret" "postgres_admin_password" {
   name         = "postgres-admin-password"
   value        = random_password.postgres_admin.result
+  key_vault_id = module.key_vault.id
+  content_type = "text/plain"
+}
+
+# Phase 6: the application (apps/api/app/core/config.py's `Settings.
+# DATABASE_URL`) expects one complete connection string, never separate
+# host/user/password fields — verified directly against that code, not
+# assumed. `postgres-admin-password` above holds only the bare password, so
+# it cannot be used as DATABASE_URL as-is; this is a second Key Vault secret,
+# composed from the *same* random_password.postgres_admin value (never a
+# second, independently generated password — same one-source-of-truth
+# reasoning as the secret above) plus module.postgres's own fqdn/database_name
+# outputs. The trailing `?ssl=require` is required, verified against this
+# repo's actual installed driver stack, not the (incompatible) libpq
+# `sslmode` convention: SQLAlchemy's asyncpg dialect (`create_connect_args`)
+# forwards a DATABASE_URL's query string verbatim as kwargs to
+# `asyncpg.connect()`, whose own parameter handling recognizes `ssl` (parsed
+# via its `SSLMode` enum, accepting the string "require" directly) but has no
+# `sslmode` keyword at all outside its separate DSN-string parsing path,
+# which SQLAlchemy's per-field connection method never uses. Without this,
+# the deployed app would fail to connect to a server that itself already
+# requires secure transport (`require_secure_transport = "ON"`, set by
+# module.postgres unconditionally).
+resource "azurerm_key_vault_secret" "database_url" {
+  name = "database-url"
+  value = format(
+    "postgresql+asyncpg://%s:%s@%s:5432/%s?ssl=require",
+    var.postgres_administrator_login,
+    random_password.postgres_admin.result,
+    module.postgres.fqdn,
+    module.postgres.database_name,
+  )
   key_vault_id = module.key_vault.id
   content_type = "text/plain"
 }
@@ -238,4 +297,95 @@ resource "azurerm_role_assignment" "identity_openai_user" {
   scope                = module.azure_openai.id
   role_definition_name = "Cognitive Services OpenAI User"
   principal_id         = module.identity.principal_id
+}
+
+# Minimal Log Analytics workspace, scoped to this environment's Container
+# Apps logs — not the broader monitoring/alerting/dashboards buildout
+# reserved for Phase 7 (see infra/terraform/modules/README.md). PerGB2018 is
+# the standard pay-as-you-go SKU (no fixed daily/monthly commitment); 30 days
+# is Azure's own typical minimum retention for it — both stated explicitly
+# rather than left to whatever the provider/platform default happens to be,
+# same convention module.postgres's require_ssl config already follows.
+# Optional at the module level (infra/terraform/modules/container-apps/
+# variables.tf's log_analytics_workspace_id has no forced requirement — see
+# that file for why), but this environment's own root chooses to include one:
+# without it, container logs would have nowhere to land at all.
+resource "azurerm_log_analytics_workspace" "container_apps" {
+  name                = module.naming.log_analytics_workspace_name
+  resource_group_name = module.resource_group.name
+  location            = var.location
+  sku                 = "PerGB2018"
+  retention_in_days   = 30
+
+  tags = merge(local.common_tags, { component = "monitoring" })
+}
+
+# Phase 6: the API workload itself. Creates no identity, registry, or vault
+# of its own — every attachment point below (`identity_id`) reuses
+# module.identity, already granted exactly the three roles this app needs
+# (above). No new azurerm_role_assignment is required by this module or this
+# call — see infra/terraform/modules/container-apps/main.tf's own header
+# comment.
+module "container_apps" {
+  source = "../../modules/container-apps"
+
+  name                = module.naming.container_apps_environment_name
+  container_app_name  = "${var.application_name}-api"
+  resource_group_name = module.resource_group.name
+  location            = var.location
+
+  # Reuses the existing snet-container-apps subnet unmodified — verified
+  # (docs/infrastructure/terraform.md's Container Apps section) that a
+  # Consumption-only environment must NOT have this subnet delegated and
+  # needs only a /23, which is exactly this subnet's existing, untouched
+  # shape. This is the other half of Postgres's own private-mode switch
+  # (module.postgres, above): both this environment and the Postgres server
+  # now sit in the same VNet, so the app and the migration job below reach
+  # the database over private, in-VNet connectivity only — never a public
+  # endpoint, never a NAT Gateway.
+  infrastructure_subnet_id   = module.network.container_apps_subnet_id
+  log_analytics_workspace_id = azurerm_log_analytics_workspace.container_apps.id
+
+  identity_id        = module.identity.id
+  acr_login_server   = module.acr.login_server
+  container_image    = var.container_apps_image
+  migration_job_name = "${var.application_name}-api-migrate"
+
+  key_vault_secret_refs = {
+    # jwt-secret has no Terraform resource (bootstrapped manually, by design
+    # — see docs/infrastructure/terraform.md's JWT Secret Bootstrap section),
+    # so its URI is built from module.key_vault.uri directly rather than
+    # referenced from a resource this root doesn't have.
+    "jwt-secret"   = "${module.key_vault.uri}secrets/jwt-secret"
+    "database-url" = azurerm_key_vault_secret.database_url.versionless_id
+  }
+
+  plain_env_vars = {
+    ENVIRONMENT             = "dev"
+    AI_PROVIDER             = "azure_openai"
+    AZURE_OPENAI_ENDPOINT   = module.azure_openai.endpoint
+    AZURE_OPENAI_DEPLOYMENT = module.azure_openai.deployment_name
+    AZURE_CLIENT_ID         = module.identity.client_id
+    LOG_LEVEL               = "INFO"
+    LOG_FORMAT              = "json"
+    # CORS_ORIGINS deliberately not set here — nothing (no deployed web
+    # frontend exists yet) has a real origin to allow yet; the app's own
+    # default (Settings.CORS_ORIGINS, both localhost origins) applies
+    # harmlessly until web's own Container App exists and this gets revisited.
+  }
+
+  secret_env_vars = {
+    JWT_SECRET   = "jwt-secret"
+    DATABASE_URL = "database-url"
+  }
+
+  # No default in the module itself (see its variables.tf) — this
+  # environment's own explicit choice: `true` so this phase's own deployment
+  # is independently reachable/testable, since web's own Container App
+  # (which docs/infrastructure/terraform.md's target architecture expects to
+  # be the actual public entry point, with this API internal-only) does not
+  # exist in any phase built so far. Revisit once it does.
+  external_ingress = var.container_apps_external_ingress
+
+  tags = merge(local.common_tags, { component = "api" })
 }

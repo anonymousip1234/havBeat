@@ -26,10 +26,18 @@
   anywhere — see the module's own `variables.tf` for why guessing one was
   deliberately avoided.
 
-Reserved for later phases, one module per Azure resource type, each called by every
+- `container-apps/` — Phase 6. One Consumption-only `azurerm_container_app_environment`
+  and one `azurerm_container_app` per environment. Creates no identity, registry,
+  vault, or role assignment of its own — every one of those is an existing
+  resource ID passed in from `identity/`, `acr/`, `key-vault/` (Phase 5B/5C-3D
+  already granted that identity everything it needs). `ingress.external_enabled`
+  and `container_image` are required inputs with no default — see the module's
+  own `variables.tf` for why (matches `azure-openai/`'s established pattern of
+  not defaulting a genuinely environment/timing-dependent choice).
+
+Reserved for a later phase, one module per Azure resource type, each called by every
 environment that needs it with that environment's own variable values:
 
-- `container-apps/` — Phase 6
 - `monitoring/` — Phase 7
 
 Not created yet. Do not add resource logic here ahead of the phase that needs it —

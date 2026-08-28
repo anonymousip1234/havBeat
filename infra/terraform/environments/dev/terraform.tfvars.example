@@ -21,3 +21,8 @@ owner            = "havbeat"
 # in main.tf) and written to this environment's own Key Vault — nothing to
 # supply here or as a TF_VAR_* env var any more. See docs/infrastructure/
 # terraform.md's PostgreSQL "Secret handling" section for the full flow.
+
+# container_apps_image: REQUIRED once module.container_apps is in scope — no
+# default anywhere (see variables.tf). Nothing is pushed to the registry yet,
+# so this stays commented out until a real image exists.
+# container_apps_image = "crhavbeatdev<suffix>.azurecr.io/havbeat-api:<git-sha>"
