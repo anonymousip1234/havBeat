@@ -1457,6 +1457,58 @@ cp backend.hcl.example backend.hcl   # fill in from bootstrap's `terraform outpu
 terraform init -backend-config=backend.hcl
 ```
 
+### Blob keys — one per environment, in one shared container
+
+All three environments' state lives in the *same* `tfstate` blob container inside
+the *same* bootstrap storage account — isolation between them is achieved purely
+by each using a different blob **key**, never by separate storage accounts or
+separate containers:
+
+| Environment | Blob key | Status |
+|---|---|---|
+| dev | `dev.terraform.tfstate` | **Active** — `environments/dev/backend.tf` + a local, gitignored `backend.hcl` point at it; the blob exists in Azure (confirmed via `terraform init` + `terraform state list` against the real backend) |
+| staging | `staging.terraform.tfstate` | Not yet activated — `environments/staging/backend.tf` is the same empty partial config, but no `backend.hcl` has been created and no `terraform init -backend-config=backend.hcl` has been run there yet |
+| prod | `prod.terraform.tfstate` | Not yet activated — same as staging |
+
+This is exactly why each environment's `backend.tf` is a deliberately empty
+partial configuration (`backend "azurerm" {}`, see the comment at the top of that
+file) rather than a fully-specified one: the *shape* of the backend (which
+provider, which resource type) is identical and safe to commit across all three
+environments, but the concrete `key` that separates one environment's state from
+another's is supplied only at `terraform init` time, from each environment's own
+gitignored `backend.hcl` — never hardcoded into a file that's the same across
+environments.
+
+### Why state is never committed to Git
+
+A Terraform state file is not just a list of resource IDs — it's the actual
+source of truth Terraform diffs against, and (per the Postgres and Key Vault
+sections' "Terraform state implications" above) it can contain plaintext
+sensitive values, such as the generated Postgres administrator password and the
+Key Vault secret's own value once dev/staging/prod actually provision those
+resources. `*.tfstate` / `*.tfstate.*` are excluded in the repository's root
+`.gitignore`, alongside `backend.hcl` itself — committing either would put both
+a live snapshot of real infrastructure *and*, in the resources this repo already
+defines, real secret material into Git history, where it can never be fully
+retracted even if deleted in a later commit. Remote state in a private,
+Azure-AD-authenticated, access-controlled blob (above) is what makes state
+durable and shareable across machines/CI *without* going anywhere near Git.
+
+### Why environment states are separated
+
+Beyond the blob-key mechanism itself: separate state per environment is what
+makes `dev`'s `terraform apply` structurally incapable of reading, diffing
+against, or overwriting `staging` or `prod`'s resources, independent of anyone
+remembering to be careful. Each environment is its own root module with its own
+`.terraform` working directory and its own backend key — there is no Terraform
+syntax anywhere in this repository that lets one environment's configuration
+reference another's state. A mistake in `dev` (a bad `apply`, a corrupted local
+run) can therefore never propagate into `staging` or `prod`'s state file, because
+the two are never the same object at any layer — not the same blob, not the same
+lock, not the same lineage. This is the same reasoning the "Environment
+separation" section above already applies to `.tf` files themselves, extended to
+the state each root actually produces.
+
 ## How production state will be protected
 
 - **Separate storage-account-key auth is disabled entirely** (above) — even a
@@ -1642,6 +1694,166 @@ As of Phase 5C-3D:
   Azure OpenAI quota to already be approved for the subscription (a real,
   separate Azure-side approval this repo's Terraform cannot grant or check in
   advance).
+
+### Update — bootstrap applied, dev remote state activated
+
+The paragraphs above describe the state of things as of Phase 5C-3D, before any
+real Azure subscription existed. Since then:
+
+- **`infra/terraform/bootstrap` has been applied for real** against subscription
+  `8d3acd6a-d21f-4a2b-b477-cf856ca03c4e` — `rg-havbeat-tfstate`, the
+  `havbeattfstate` storage account (Shared Key auth disabled, Azure AD auth
+  only), and the `tfstate` blob container all now exist in Azure. Its state is
+  local, per the bootstrap's own design (above) — back it up per
+  `bootstrap/README.md`.
+- **`environments/dev`'s backend has been activated** — a local, gitignored
+  `backend.hcl` (matching `backend.hcl.example`, `key = "dev.terraform.tfstate"`)
+  now exists, and `terraform init -backend-config=backend.hcl` has been run
+  successfully against the real storage account. `dev.terraform.tfstate` exists
+  in the container (confirmed both by `terraform state list` succeeding — empty
+  output — and independently via `az storage blob list`).
+- **`environments/dev`'s state is empty.** Activating the backend is not the
+  same as applying `main.tf` — no `terraform plan` or `terraform apply` has been
+  run against `environments/dev`, so none of the resources that root defines
+  (resource group, ACR, VNet, Postgres, Key Vault, Managed Identity, Azure
+  OpenAI, role assignments) exist in Azure yet. The blob exists and is
+  Terraform-readable/writable; it currently describes zero resources.
+- **`staging` and `prod` are untouched** — still no `backend.hcl`, still no
+  `terraform init` run against their backends, still no local or remote state
+  of any kind. Activating their remote state is the same procedure as dev's,
+  repeated independently with each one's own `key`, deliberately not done as
+  part of the same change that activated dev's.
+
+## Phase 6A — subscription preparation findings (read this before dev's first real apply)
+
+A read-only audit (6A-0) and a follow-up subscription-preparation pass (6A-1)
+against the real subscription (`8d3acd6a-d21f-4a2b-b477-cf856ca03c4e`) found
+constraints specific to *this* subscription — not to the Terraform code, which
+is unchanged and still defaults `location = "eastus"` in
+`environments/dev/terraform.tfvars.example`. These are operator/environment
+facts, verified live against Azure, that the code itself has no way to know or
+assert — recorded here so the next person running `terraform apply` doesn't
+have to rediscover them.
+
+### Provider registration
+
+Of the resource providers the existing modules actually use — `Microsoft.
+Resources`, `Microsoft.ContainerRegistry` (acr), `Microsoft.Network` (network),
+`Microsoft.DBforPostgreSQL` (postgres), `Microsoft.KeyVault` (key-vault),
+`Microsoft.ManagedIdentity` (identity), `Microsoft.CognitiveServices`
+(azure-openai) — **all were already `Registered`** on this subscription; no
+registration action was needed for any of them.
+
+**`Microsoft.App` (Container Apps) is `NotRegistered` and was deliberately left
+that way.** No `modules/container-apps` (or equivalent) exists in this
+repository yet — Container Apps is Phase 6+, not built — so nothing in the
+*current* Terraform architecture requires it. Registering a provider ahead of
+any code that uses it would be scope creep past what this phase's own
+instructions allowed ("register only the providers required for the existing
+architecture"). Register it when the Container Apps module is actually added,
+not before. (`Microsoft.OperationalInsights` and `Microsoft.Insights` — the
+usual Log Analytics/monitoring pairing for a Container Apps environment — are
+already `Registered` independently, so that specific prerequisite is already
+satisfied whenever that phase arrives.)
+
+### PostgreSQL — `eastus` is subscription-restricted; verified alternatives exist
+
+`az postgres flexible-server list-skus --location <region>` returns one
+`FlexibleServerCapabilities` object per region with its own top-level `reason`
+field — **this is the actual, authoritative live-entitlement signal**, distinct
+from (and more authoritative than) the per-SKU `reason` fields nested inside
+`supportedServerEditions[].supportedServerSkus[]`, which stayed `null` (i.e.
+looked "available") for `Standard_B1ms` in every region tested, including
+`eastus`. Trusting only the per-SKU field is what made this look ambiguous in
+the 6A-0 audit; checking the top-level `reason` resolves it:
+
+| Region | Top-level `reason` | Verdict |
+|---|---|---|
+| **eastus** (current default) | *"Provisioning is restricted in this region. Please choose a different region..."* | **Restricted for this subscription** — a real `apply` targeting eastus would fail |
+| eastus2, westus2, southcentralus | Same "restricted" message | Also restricted |
+| westus, westus3, centralus, **swedencentral**, canadacentral, northcentralus, uksouth | `null` | **Not restricted** — Postgres Flexible Server is provisionable |
+
+This is a genuine, subscription-level regional restriction (new/low-tier
+subscriptions are commonly capped to a subset of regions by Microsoft), not a
+transient error or a Terraform/code problem — the fix is picking a region the
+subscription is actually entitled to, not retrying or changing code. No
+Postgres server was created to test this; every finding above came from the
+read-only `list-skus` capability endpoint.
+
+### Azure OpenAI — `eastus` has zero usable quota; `swedencentral` doesn't
+
+`az cognitiveservices usage list --location <region>` (read-only, no account
+created) against the models `environments/dev/variables.tf` would realistically
+target:
+
+| Region | `gpt-4o` Standard (TPM, thousands) | `gpt-4o-mini` Standard (TPM, thousands) | `gpt-35-turbo` Standard | GlobalStandard (any model) | Postgres restricted? |
+|---|---|---|---|---|---|
+| **eastus** (current default) | 0 | 0 | 0 | 0 | **Yes** |
+| eastus2 | 50 | 200 | 200 | 0 | **Yes** |
+| **swedencentral** | 50 | 200 | 200 | 0 | **No** |
+| westus3 / centralus | 0 | 0 | 0 | 0 | No |
+
+**`GlobalStandard` is 0 for every model in every region checked on this
+subscription** — only the `Standard` deployment type currently has any granted
+quota at all. `OpenAI.S0.AccountCount` (max Cognitive Services OpenAI accounts
+per region) is `1` everywhere checked — enough for one dev account, but a
+forward constraint once staging/prod each want their own account in whichever
+region they land on.
+
+**`eastus` currently cannot host `environments/dev`'s Azure OpenAI module at
+all** — Postgres is restricted there *and* every chat-model quota is zero, so
+even overriding `azure_openai_location` away from Postgres's region wouldn't
+help unless it also moved to a region with real quota. **`swedencentral` is
+the one region verified to satisfy both constraints at once**: Postgres
+unrestricted, and `gpt-4o-mini`/`Standard` (200k TPM) plus `gpt-4o`/`Standard`
+(50k TPM) both have real, nonzero granted quota already — no manual quota
+request needed to start. `gpt-4o-mini`/`Standard` in `swedencentral` is the
+practical low-cost dev choice: cheaper per-token than `gpt-4o`, and its quota
+here (200k TPM) is the largest of any model/region combination this
+subscription currently has.
+
+### Compute quota — doesn't block Postgres/Container Apps the way it looks
+
+`az vm list-usage --location eastus` shows `Total Regional vCPUs` and
+`Standard BS Family vCPUs` both capped at **4** (0 currently used) — a low
+ceiling typical of a new/free-tier subscription. **This quota pool is
+`Microsoft.Compute` (plain Virtual Machines) — it does not gate PostgreSQL
+Flexible Server capacity (governed by the region-specific capability check
+above) or a Container Apps Consumption-plan environment (serverless, not
+VM-quota-metered).** It would only become a real constraint for a Container
+Apps *Dedicated*/workload-profile plan or any directly-provisioned VM — neither
+of which this codebase creates today. `Dedicated vCPUs` (a separate
+subscription-wide category some VM SKU families draw from) is `0` — worth
+re-checking if a future phase ever needs a dedicated-tier resource, but again
+not something `modules/postgres` or a Consumption-plan Container Apps
+environment consumes.
+
+### Cost management — use `az costmanagement`, not `az consumption`
+
+Confirmed again in 6A-1: `az consumption usage list`/`budget list` fail on this
+`MicrosoftCustomerAgreement` subscription (`Billing Period is not supported ...
+for Subscription Scope With Web Direct Offer`) — that's the legacy API, wrong
+tool for this subscription type. The working paths:
+- **CLI**: the `costmanagement` extension (`az extension add --name
+  costmanagement`, not installed by default — not installed as part of this
+  read-only phase) provides `az costmanagement query` for Cost Analysis-
+  equivalent data.
+- **Portal**: *Cost Management + Billing → Cost analysis* for spend, *→
+  Budgets* and *→ Alerts* to configure them — `Microsoft.CostManagement` is
+  already `Registered`, so nothing blocks using either path when needed. No
+  budget or alert was created in this phase, per its own instructions.
+
+### Recommended region for dev's first real apply
+
+**`swedencentral`**, not `eastus` — override `location` (and leave
+`azure_openai_location` at its `null` default, which now correctly falls back
+to the same region) in a local, gitignored `environments/dev/terraform.tfvars`
+copied from `terraform.tfvars.example`. This is a `.tfvars` value change only;
+nothing in `.tf` source needs to change, since `location` has always been a
+plain variable, never hardcoded. Re-verify both the Postgres capability check
+and the OpenAI quota for whatever `azure_openai_model_name`/`_version` is
+actually chosen at apply time — the table above covers `gpt-4o`/`gpt-4o-mini`/
+`gpt-35-turbo` only, the models checked as of this phase.
 
 ## How to validate this yourself
 
