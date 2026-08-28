@@ -3,8 +3,8 @@ output "container_app_id" {
 }
 
 output "fqdn" {
-  description = "The app's own reachable hostname — only meaningful when external_ingress = true (still set even for internal ingress, but then only reachable from inside the same Container Apps environment)."
-  value       = azurerm_container_app.this.latest_revision_fqdn
+  description = "The app's own STABLE, app-level hostname — <container_app_name>.<environment default_domain>, never changes across revisions. Deliberately `ingress[0].fqdn`, not the top-level `latest_revision_fqdn` attribute: that one is revision-specific (e.g. \"havbeat-api--0000004...\") and goes dead the moment a new revision rolls out under revision_mode = \"Single\" (every env-var/image change creates one) — confirmed live: a consumer that baked in latest_revision_fqdn broke with a real 404 the next time this app's own revision advanced. Only meaningful when external_ingress = true (still set even for internal ingress, but then only reachable from inside the same Container Apps environment)."
+  value       = azurerm_container_app.this.ingress[0].fqdn
 }
 
 output "outbound_ip_addresses" {
