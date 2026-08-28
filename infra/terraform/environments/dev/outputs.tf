@@ -148,10 +148,20 @@ output "log_analytics_workspace_id" {
 }
 
 output "container_apps_environment_id" {
-  value = module.container_apps.environment_id
+  value = module.container_apps_environment.id
 }
 
-output "container_app_fqdn" {
+output "container_apps_environment_default_domain" {
+  description = "Used to predict web's (or any future app's) FQDN before its first apply — an app's FQDN is always \"<container_app_name>.<this>\"."
+  value       = module.container_apps_environment.default_domain
+}
+
+output "container_app_api_fqdn" {
   description = "Only reachable when var.container_apps_external_ingress is true."
-  value       = module.container_apps.fqdn
+  value       = module.container_apps_api.fqdn
+}
+
+output "container_app_web_fqdn" {
+  description = "Only reachable when var.container_apps_web_external_ingress is true."
+  value       = module.container_apps_web.fqdn
 }

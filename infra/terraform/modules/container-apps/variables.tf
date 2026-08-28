@@ -1,11 +1,16 @@
-variable "name" {
+variable "container_app_environment_id" {
   type        = string
-  description = "Container Apps Environment name — pass module.naming.container_apps_environment_name (or an equivalent computed name; this module does not compute its own)."
+  description = "The EXISTING Container Apps Environment's resource ID to deploy into — pass module.container_apps_environment.id. This module creates no environment of its own (see modules/container-apps-environment/), so more than one call to this module (api, web, ...) can share one environment without creating a second one."
 }
 
 variable "container_app_name" {
   type        = string
-  description = "The Container App's own name — distinct from the environment's name above. One environment can eventually host more than one app (api, web); this module creates exactly one."
+  description = "The Container App's own name — distinct from container_name below and from the environment's own name. E.g. \"havbeat-api\", \"havbeat-web\"."
+}
+
+variable "container_name" {
+  type        = string
+  description = "The container's own name inside the app's template block (e.g. \"api\", \"web\") — REQUIRED, no default, so every call site names it explicitly rather than this module guessing an app-specific value."
 }
 
 variable "resource_group_name" {
@@ -15,31 +20,7 @@ variable "resource_group_name" {
 
 variable "location" {
   type        = string
-  description = "Azure region — pass the environment's var.location."
-}
-
-# --------------------------------------------------------------------------- #
-# Networking — Consumption-only, deliberately. See this module's own README
-# note / docs/infrastructure/terraform.md's Container Apps section for the full
-# reasoning: a Consumption-only environment must NOT have its subnet delegated
-# (unlike a Workload Profiles environment, which requires delegation to
-# Microsoft.App/environments) and needs only a /23 at minimum — verified
-# against Microsoft's own documented requirement, not assumed. The existing
-# `snet-container-apps` subnet (module.network, Phase 4A) already satisfies
-# both: no delegation block, /23. Passing it here requires zero changes to
-# that subnet.
-# --------------------------------------------------------------------------- #
-
-variable "infrastructure_subnet_id" {
-  type        = string
-  description = "module.network.container_apps_subnet_id. Null is a valid value (no VNet integration at all) but is not this environment's actual choice — dev integrates so the app can reach Postgres privately; see the Postgres module's delegated_subnet_id for the other half of that connection."
-  default     = null
-}
-
-variable "log_analytics_workspace_id" {
-  type        = string
-  description = "Optional — verified directly against the installed azurerm provider schema (v4.81.0): log_analytics_workspace_id is Optional, not Required, on azurerm_container_app_environment. Omit for the cheapest possible dev posture; without it, container logs have no destination to land in, which is a real debuggability cost, not just a formality."
-  default     = null
+  description = "Azure region — pass the environment's var.location. Only used by the (optional) migration job; the Container App resource itself takes its region from the environment it deploys into."
 }
 
 # --------------------------------------------------------------------------- #
@@ -53,7 +34,7 @@ variable "log_analytics_workspace_id" {
 
 variable "identity_id" {
   type        = string
-  description = "module.identity.id — the identity's own resource ID (not principal_id, not client_id; see modules/identity/outputs.tf's own three-IDs warning). Attached to the Container App itself, and passed again as registry.identity and every secret.identity below — one identity, three attachment points, matching the three existing role assignments."
+  description = "module.identity.id — the identity's own resource ID (not principal_id, not client_id; see modules/identity/outputs.tf's own three-IDs warning). Attached to the Container App itself, and passed again as registry.identity and every secret.identity below — one identity, three attachment points, matching the three existing role assignments. Every app in a given environment shares this same identity (see modules/identity's own header comment)."
 }
 
 variable "acr_login_server" {
@@ -74,7 +55,7 @@ variable "key_vault_secret_refs" {
 
 variable "plain_env_vars" {
   type        = map(string)
-  description = "Non-secret environment variables (name -> value), e.g. AI_PROVIDER, AZURE_OPENAI_ENDPOINT, AZURE_CLIENT_ID. Never put a secret value here — use secret_env_vars below instead."
+  description = "Non-secret environment variables (name -> value), e.g. AI_PROVIDER, AZURE_OPENAI_ENDPOINT, AZURE_CLIENT_ID, API_BASE_URL. Never put a secret value here — use secret_env_vars below instead."
   default     = {}
 }
 
@@ -116,29 +97,35 @@ variable "max_replicas" {
 
 variable "target_port" {
   type        = number
-  description = "Must match the Dockerfile's own EXPOSE — 8000, verified against apps/api/Dockerfile, not assumed."
+  description = "Must match the image's own Dockerfile EXPOSE. Defaults to 8000 (apps/api/Dockerfile); apps/web's own call site must override this to 3000 (apps/web/Dockerfile)."
   default     = 8000
+}
+
+variable "health_check_path" {
+  type        = string
+  description = "HTTP path used for both liveness_probe and readiness_probe, on target_port. Defaults to \"/health\" (apps/api's own liveness endpoint — DB-free, rate-limit-exempt). Any other app must pass its own real unauthenticated path (e.g. apps/web passes \"/\", its unauthenticated marketing page)."
+  default     = "/health"
 }
 
 # --------------------------------------------------------------------------- #
 # Ingress — deliberately no default. docs/infrastructure/terraform.md's own
 # target architecture specifies the API as internal-ingress-only (web carries
-# public ingress) — but web's own Container App does not exist in any phase
-# built so far, so internal-only would make this environment's own first
-# deployment unreachable and unverifiable. Forcing an explicit value here
-# means that trade-off is made once, visibly, by whoever calls this module —
-# never silently defaulted either way.
+# public ingress) — but web's own Container App did not exist in any phase
+# built before this one, so internal-only would have made this environment's
+# own first deployment unreachable and unverifiable. Forcing an explicit
+# value here means that trade-off is made once, visibly, by whoever calls
+# this module — never silently defaulted either way.
 # --------------------------------------------------------------------------- #
 
 variable "external_ingress" {
   type        = bool
-  description = "REQUIRED, no default. true = reachable from the public internet (the only option that makes this environment's first deployment independently testable, given web's Container App doesn't exist yet); false = matches the documented long-term target architecture, but only once something else in the same environment can reach it."
+  description = "REQUIRED, no default. true = reachable from the public internet; false = only reachable from inside the same Container Apps environment (e.g. by another app in it)."
 }
 
 # --------------------------------------------------------------------------- #
 # Migration job — a dedicated azurerm_container_app_job, manually triggered,
-# never a migration-on-startup step inside the API app itself. Reuses the
-# same image/identity/registry/secrets/env vars as the app (variables above)
+# never a migration-on-startup step inside the app itself. Reuses the same
+# image/identity/registry/secrets/env vars as the app (variables above)
 # rather than taking its own copies — the migration job needs the exact same
 # runtime configuration to import `app.core.config.settings` cleanly
 # (alembic/env.py reads DATABASE_URL from that same Settings object), and
@@ -146,16 +133,26 @@ variable "external_ingress" {
 # drift out of sync. See docs/infrastructure/terraform.md's Container Apps
 # section for the full reasoning against per-replica startup migrations
 # (concurrency risk once max_replicas > 1; wrong layer regardless).
+#
+# Optional — defaults to false. Only the API's call site sets this true; an
+# app with no database of its own (web) gets no job at all.
 # --------------------------------------------------------------------------- #
+
+variable "create_migration_job" {
+  type        = bool
+  description = "Whether this call site should also create a manually-triggered `alembic upgrade head` job alongside the app. Defaults to false — only set true for an app that owns database migrations (the API)."
+  default     = false
+}
 
 variable "migration_job_name" {
   type        = string
-  description = "The Container App Job's own name — distinct from container_app_name above."
+  description = "The Container App Job's own name — distinct from container_app_name above. Only meaningful (and only actually required) when create_migration_job = true; left null otherwise causes no error since the resource itself is never created."
+  default     = null
 }
 
 variable "migration_job_timeout_seconds" {
   type        = number
-  description = "REQUIRED by the resource itself (azurerm_container_app_job.replica_timeout_in_seconds has no provider-side default — verified against the installed schema). 600 (10 minutes) is comfortably above what `alembic upgrade head` needs for this schema's current migration count, with margin for a cold container start."
+  description = "REQUIRED by the resource itself (azurerm_container_app_job.replica_timeout_in_seconds has no provider-side default — verified against the installed schema) when create_migration_job = true. 600 (10 minutes) is comfortably above what `alembic upgrade head` needs for this schema's current migration count, with margin for a cold container start."
   default     = 600
 }
 

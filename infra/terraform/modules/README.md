@@ -26,12 +26,19 @@
   anywhere — see the module's own `variables.tf` for why guessing one was
   deliberately avoided.
 
-- `container-apps/` — Phase 6. One Consumption-only `azurerm_container_app_environment`
-  and one `azurerm_container_app` per environment. Creates no identity, registry,
-  vault, or role assignment of its own — every one of those is an existing
-  resource ID passed in from `identity/`, `acr/`, `key-vault/` (Phase 5B/5C-3D
-  already granted that identity everything it needs). `ingress.external_enabled`
-  and `container_image` are required inputs with no default — see the module's
+- `container-apps-environment/` — Phase 6, split out in the phase that added
+  `apps/web` as a second Container App. One Consumption-only
+  `azurerm_container_app_environment`, shared by every app (api, web, ...) in
+  a given environment — called once per environment, not once per app.
+- `container-apps/` — Phase 6. One `azurerm_container_app` (plus an optional
+  manually-triggered migration job, `create_migration_job`) inside an
+  EXISTING Container Apps Environment — called once per app (api, web, ...),
+  each call passing `container-apps-environment/`'s own `id` output. Creates
+  no identity, registry, vault, environment, or role assignment of its own —
+  every one of those is an existing resource ID passed in from `identity/`,
+  `acr/`, `key-vault/`, `container-apps-environment/` (Phase 5B/5C-3D already
+  granted that identity everything it needs). `ingress.external_enabled` and
+  `container_image` are required inputs with no default — see the module's
   own `variables.tf` for why (matches `azure-openai/`'s established pattern of
   not defaulting a genuinely environment/timing-dependent choice).
 

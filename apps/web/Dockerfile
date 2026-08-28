@@ -5,7 +5,10 @@
 #
 # No build argument here is a secret: `API_BASE_URL` and the auth cookie domain are read at
 # *runtime* from the container environment, precisely so the image contains no deployment
-# specifics and no credentials. The only NEXT_PUBLIC_ value is the app's own URL.
+# specifics and no credentials. The only NEXT_PUBLIC_ value is the app's own URL — genuinely
+# build-time (Next.js inlines NEXT_PUBLIC_* at `next build`), so it's the one value that must
+# come in as a build ARG rather than a runtime env var. Defaults to .env.example's own value,
+# so a bare `docker build` (no --build-arg) still succeeds, matching web-ci.yml's build-only gate.
 # ---------------------------------------------------------------------------
 
 FROM node:22-alpine AS deps
@@ -18,6 +21,8 @@ WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 ENV NEXT_TELEMETRY_DISABLED=1
+ARG NEXT_PUBLIC_APP_URL=http://localhost:3000
+ENV NEXT_PUBLIC_APP_URL=${NEXT_PUBLIC_APP_URL}
 RUN npm run build
 
 FROM node:22-alpine AS runner

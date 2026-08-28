@@ -215,6 +215,17 @@ variable "container_apps_image" {
 
 variable "container_apps_external_ingress" {
   type        = bool
-  description = "true for dev: the documented target architecture (docs/infrastructure/terraform.md) puts the API behind internal-only ingress once web's own Container App exists as the public entry point — but web's Container App does not exist in any phase built so far, so internal-only would make this environment's own first deployment unreachable and unverifiable. Revisit (flip to false) once web is deployed alongside it."
+  description = "Stays true even now that web exists (see module.container_apps_api's own comment in main.tf) — a deliberate working fallback while web's own API_BASE_URL wiring is first verified end-to-end. Flip to false, matching the documented target architecture (docs/infrastructure/terraform.md), as its own separate apply once web is confirmed healthy."
+  default     = true
+}
+
+variable "container_apps_web_image" {
+  type        = string
+  description = "REQUIRED, no default — e.g. \"crhavbeatdev<suffix>.azurecr.io/havbeat-web:<git-sha>\". Same reasoning as container_apps_image: this module cannot invent an image that doesn't exist yet; a real image must already be pushed to crhavbeatdev<suffix> before this environment's first successful apply of module.container_apps_web."
+}
+
+variable "container_apps_web_external_ingress" {
+  type        = bool
+  description = "true — web is the documented target architecture's actual public entry point, unlike container_apps_external_ingress (the API's, which has a real trade-off to make and no default at the module level). Should stay true in every environment."
   default     = true
 }

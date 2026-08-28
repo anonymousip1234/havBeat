@@ -1,5 +1,8 @@
-# One Container Apps Environment (Consumption-only — no `workload_profile`
-# block, deliberately omitted) and one Container App inside it. Phase 6.
+# One Container App (plus an optional migration job) inside an EXISTING
+# Container Apps Environment. Phase 6, split from its original single-module
+# form (which also owned the shared environment) so this module can be called
+# once per app in a given environment (api, web, ...) — see
+# modules/container-apps-environment/ for the environment resource itself.
 #
 # Every identity/registry/vault reference here is an EXISTING resource from
 # another module (identity/, acr/, key-vault/) — this module creates none of
@@ -8,29 +11,10 @@
 # User — Phase 5B/5C-3D) already exist, each already scoped to exactly the
 # resource this module's caller passes in.
 
-resource "azurerm_container_app_environment" "this" {
-  name                = var.name
-  resource_group_name = var.resource_group_name
-  location            = var.location
-
-  # Null-able (Consumption-only environments don't require VNet integration
-  # at all), but this environment's actual callers pass the existing
-  # snet-container-apps subnet unchanged — see variables.tf's own comment for
-  # why that subnet needs zero modification to work here.
-  infrastructure_subnet_id = var.infrastructure_subnet_id
-
-  # Optional, verified against the installed provider schema, not assumed —
-  # see variables.tf. Omitting this is valid; it just means container logs
-  # have nowhere to land.
-  log_analytics_workspace_id = var.log_analytics_workspace_id
-
-  tags = var.tags
-}
-
-resource "azurerm_container_app" "api" {
+resource "azurerm_container_app" "this" {
   name                         = var.container_app_name
   resource_group_name          = var.resource_group_name
-  container_app_environment_id = azurerm_container_app_environment.this.id
+  container_app_environment_id = var.container_app_environment_id
 
   # Single, not Multiple — dev has no need for weighted traffic-split
   # revisions; every deploy simply becomes the new one-and-only revision.
@@ -68,14 +52,14 @@ resource "azurerm_container_app" "api" {
     max_replicas = var.max_replicas
 
     container {
-      name   = "api"
+      name   = var.container_name
       image  = var.container_image
       cpu    = var.cpu
       memory = var.memory
 
       # Non-secret configuration — AI_PROVIDER, AZURE_OPENAI_ENDPOINT,
-      # AZURE_OPENAI_DEPLOYMENT, AZURE_CLIENT_ID, CORS_ORIGINS, etc. Plain
-      # `value`, no secret reference involved.
+      # AZURE_OPENAI_DEPLOYMENT, AZURE_CLIENT_ID, CORS_ORIGINS, API_BASE_URL,
+      # etc. Plain `value`, no secret reference involved.
       dynamic "env" {
         for_each = var.plain_env_vars
         content {
@@ -95,19 +79,21 @@ resource "azurerm_container_app" "api" {
         }
       }
 
-      # /health is deliberately DB-free and fast (see apps/api/app/main.py's
-      # own docstring: "Process liveness. Does not touch the database") and
-      # already exempted from the app's own rate limiter — safe for repeated
-      # probe traffic on both checks, not just liveness.
+      # var.health_check_path defaults to "/" — the API overrides this to
+      # "/health" (deliberately DB-free and fast; see apps/api/app/main.py's
+      # own docstring: "Process liveness. Does not touch the database", and
+      # already exempted from the app's own rate limiter). Every other app
+      # (e.g. web) is expected to pass a real unauthenticated path of its
+      # own.
       liveness_probe {
         transport = "HTTP"
-        path      = "/health"
+        path      = var.health_check_path
         port      = var.target_port
       }
 
       readiness_probe {
         transport = "HTTP"
-        path      = "/health"
+        path      = var.health_check_path
         port      = var.target_port
       }
     }
@@ -139,15 +125,21 @@ resource "azurerm_container_app" "api" {
 }
 
 # A dedicated, manually-triggered job — never a migration-on-startup step
-# inside azurerm_container_app.api above. See variables.tf's own comment on
+# inside azurerm_container_app.this above. See variables.tf's own comment on
 # why (concurrency risk once max_replicas > 1; the wrong layer regardless of
 # replica count). Reuses the exact same identity/registry/secret/env wiring
-# as the API app, unchanged, so the two configurations cannot drift apart.
+# as the app, unchanged, so the two configurations cannot drift apart.
+#
+# Conditional: only the API needs this (var.create_migration_job = true from
+# that call site). Apps with no database of their own (web) leave this at its
+# default false and get no job at all.
 resource "azurerm_container_app_job" "migrate" {
+  count = var.create_migration_job ? 1 : 0
+
   name                         = var.migration_job_name
   resource_group_name          = var.resource_group_name
   location                     = var.location
-  container_app_environment_id = azurerm_container_app_environment.this.id
+  container_app_environment_id = var.container_app_environment_id
   replica_timeout_in_seconds   = var.migration_job_timeout_seconds
   # 0, deliberately: a failed migration should surface immediately, not
   # retry blindly against a database that may now be in a partially-migrated

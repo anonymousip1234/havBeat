@@ -320,17 +320,14 @@ resource "azurerm_log_analytics_workspace" "container_apps" {
   tags = merge(local.common_tags, { component = "monitoring" })
 }
 
-# Phase 6: the API workload itself. Creates no identity, registry, or vault
-# of its own — every attachment point below (`identity_id`) reuses
-# module.identity, already granted exactly the three roles this app needs
-# (above). No new azurerm_role_assignment is required by this module or this
-# call — see infra/terraform/modules/container-apps/main.tf's own header
-# comment.
-module "container_apps" {
-  source = "../../modules/container-apps"
+# Phase 6 (split into environment + api + web call sites once apps/web got
+# its own Container App). The shared Container Apps Environment — hosts both
+# apps below, created once here rather than once per app (see
+# infra/terraform/modules/container-apps-environment/'s own header comment).
+module "container_apps_environment" {
+  source = "../../modules/container-apps-environment"
 
   name                = module.naming.container_apps_environment_name
-  container_app_name  = "${var.application_name}-api"
   resource_group_name = module.resource_group.name
   location            = var.location
 
@@ -340,16 +337,35 @@ module "container_apps" {
   # needs only a /23, which is exactly this subnet's existing, untouched
   # shape. This is the other half of Postgres's own private-mode switch
   # (module.postgres, above): both this environment and the Postgres server
-  # now sit in the same VNet, so the app and the migration job below reach
-  # the database over private, in-VNet connectivity only — never a public
-  # endpoint, never a NAT Gateway.
+  # now sit in the same VNet, so the api app and its migration job below
+  # reach the database over private, in-VNet connectivity only — never a
+  # public endpoint, never a NAT Gateway.
   infrastructure_subnet_id   = module.network.container_apps_subnet_id
   log_analytics_workspace_id = azurerm_log_analytics_workspace.container_apps.id
 
-  identity_id        = module.identity.id
-  acr_login_server   = module.acr.login_server
-  container_image    = var.container_apps_image
-  migration_job_name = "${var.application_name}-api-migrate"
+  # No component tag — genuinely shared by every app below, not "the api's".
+  tags = local.common_tags
+}
+
+# The API workload itself. Creates no identity, registry, or vault of its
+# own — every attachment point below (`identity_id`) reuses module.identity,
+# already granted exactly the three roles this app needs (above). No new
+# azurerm_role_assignment is required by this module or this call — see
+# infra/terraform/modules/container-apps/main.tf's own header comment.
+module "container_apps_api" {
+  source = "../../modules/container-apps"
+
+  container_app_environment_id = module.container_apps_environment.id
+  container_app_name           = "${var.application_name}-api"
+  container_name               = "api"
+  resource_group_name          = module.resource_group.name
+  location                     = var.location
+
+  identity_id          = module.identity.id
+  acr_login_server     = module.acr.login_server
+  container_image      = var.container_apps_image
+  create_migration_job = true
+  migration_job_name   = "${var.application_name}-api-migrate"
 
   key_vault_secret_refs = {
     # jwt-secret has no Terraform resource (bootstrapped manually, by design
@@ -368,10 +384,19 @@ module "container_apps" {
     AZURE_CLIENT_ID         = module.identity.client_id
     LOG_LEVEL               = "INFO"
     LOG_FORMAT              = "json"
-    # CORS_ORIGINS deliberately not set here — nothing (no deployed web
-    # frontend exists yet) has a real origin to allow yet; the app's own
-    # default (Settings.CORS_ORIGINS, both localhost origins) applies
-    # harmlessly until web's own Container App exists and this gets revisited.
+    # Deliberately NOT module.container_apps_web.fqdn: that would create a
+    # real cycle (web's own API_BASE_URL below needs container_apps_api.fqdn
+    # in return — verified: `terraform validate` rejects the direct-reference
+    # version with an actual Cycle error, not a hypothetical one). Predicted
+    # instead, the same way apps/web/Dockerfile's own NEXT_PUBLIC_APP_URL
+    # build-arg is predicted: a Container App's FQDN is always
+    # "<container_app_name>.<environment default_domain>", and
+    # container_app_name is this config's own literal, not something Azure
+    # assigns — so this depends only on the environment, never on the web
+    # module itself. Harmless either way once external_ingress below is
+    # eventually flipped to false, since nothing browser-side calls this API
+    # cross-origin anyway — apps/web/src/lib/api/client.ts is server-side only.
+    CORS_ORIGINS = "https://${var.application_name}-web.${module.container_apps_environment.default_domain}"
   }
 
   secret_env_vars = {
@@ -380,12 +405,49 @@ module "container_apps" {
   }
 
   # No default in the module itself (see its variables.tf) — this
-  # environment's own explicit choice: `true` so this phase's own deployment
-  # is independently reachable/testable, since web's own Container App
-  # (which docs/infrastructure/terraform.md's target architecture expects to
-  # be the actual public entry point, with this API internal-only) does not
-  # exist in any phase built so far. Revisit once it does.
+  # environment's own explicit choice: stays `true` even now that web exists,
+  # deliberately, as a working fallback (direct curl/`/docs` access) while
+  # web's own API_BASE_URL wiring is first verified end-to-end. Flip to
+  # false — matching docs/infrastructure/terraform.md's target architecture
+  # (API internal-only, web is the public entry point) — as its own,
+  # separate, deliberate apply once web is confirmed healthy.
   external_ingress = var.container_apps_external_ingress
 
   tags = merge(local.common_tags, { component = "api" })
+}
+
+# The web (Next.js) workload. Reuses module.identity unchanged — AcrPull is
+# all it needs; it never touches Postgres, Key Vault secrets, or Azure OpenAI
+# directly, only calls the API server-side (apps/web/src/lib/api/client.ts).
+# No new azurerm_role_assignment, no new Key Vault secret — nothing in
+# apps/web/.env.example is secret-shaped.
+module "container_apps_web" {
+  source = "../../modules/container-apps"
+
+  container_app_environment_id = module.container_apps_environment.id
+  container_app_name           = "${var.application_name}-web"
+  container_name               = "web"
+  resource_group_name          = module.resource_group.name
+  location                     = var.location
+
+  identity_id      = module.identity.id
+  acr_login_server = module.acr.login_server
+  container_image  = var.container_apps_web_image
+  # create_migration_job left at its default (false) — web has no database.
+
+  plain_env_vars = {
+    # The API's own FQDN, reachable in-VNet (same Container Apps
+    # environment) regardless of the API's own external_ingress setting.
+    API_BASE_URL = "https://${module.container_apps_api.fqdn}"
+    # AUTH_COOKIE_DOMAIN deliberately omitted — host-only cookies are
+    # correct; no custom domain exists anywhere in this environment yet.
+    # AI_REQUEST_TIMEOUT_MS deliberately omitted — apps/web/src does not
+    # currently read it.
+  }
+
+  target_port       = 3000 # apps/web/Dockerfile EXPOSE 3000, not the module's 8000 (API) default.
+  health_check_path = "/"  # apps/web's unauthenticated marketing page — module defaults to "/health" (API-only).
+  external_ingress  = var.container_apps_web_external_ingress
+
+  tags = merge(local.common_tags, { component = "web" })
 }
