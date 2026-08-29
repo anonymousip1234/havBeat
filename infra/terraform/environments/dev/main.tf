@@ -367,6 +367,17 @@ module "container_apps_api" {
   create_migration_job = true
   migration_job_name   = "${var.application_name}-api-migrate"
 
+  # Override the module's own scale-to-zero default (0): verified live that
+  # every idle-then-request gap pays a real cold-start cost (Python/Uvicorn
+  # boot, module imports, a fresh Managed Identity token acquisition on the
+  # first AI call) — several real seconds of latency on whichever request
+  # happens to land first after any quiet period. One warm replica removes
+  # that entirely, at the cost of continuous (still cheap: 0.25 vCPU/0.5Gi)
+  # compute instead of genuinely $0 while idle. Deliberately not applied to
+  # container_apps_web below — only the API's cold start was reported as a
+  # real problem.
+  min_replicas = 1
+
   key_vault_secret_refs = {
     # jwt-secret has no Terraform resource (bootstrapped manually, by design
     # — see docs/infrastructure/terraform.md's JWT Secret Bootstrap section),
