@@ -455,6 +455,15 @@ module "container_apps_web" {
   container_image  = var.container_apps_web_image
   # create_migration_job left at its default (false) — web has no database.
 
+  # Same override, same reasoning as container_apps_api above: verified live
+  # that scale-to-zero (the module's own default, min_replicas = 0) pays a
+  # real cold-start cost on the first request after any idle gap — a plain
+  # `curl` to the web app's own FQDN took ~17s cold, before Playwright's own
+  # 30s navigation timeout was even raised to account for it. One warm
+  # replica removes that entirely, at the cost of continuous (still cheap:
+  # 0.25 vCPU/0.5Gi) compute instead of genuinely $0 while idle.
+  min_replicas = 1
+
   plain_env_vars = {
     # The API's own FQDN, reachable in-VNet (same Container Apps
     # environment) regardless of the API's own external_ingress setting.
