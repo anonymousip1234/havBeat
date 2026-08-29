@@ -17,7 +17,10 @@ export default defineConfig({
   forbidOnly: Boolean(process.env.CI),
   retries: process.env.CI ? 1 : 0,
   workers: 1,
-  reporter: [["list"]],
+  // HTML report only in CI (.github/workflows/e2e-ci.yml uploads
+  // playwright-report/ as an artifact on failure) — the list reporter alone
+  // leaves nothing to actually open when a run fails away from a terminal.
+  reporter: process.env.CI ? [["list"], ["html", { open: "never" }]] : [["list"]],
   use: {
     baseURL,
     trace: "retain-on-failure",
