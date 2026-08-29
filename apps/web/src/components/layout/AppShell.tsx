@@ -28,8 +28,11 @@ export function AppShell({
 
       <div className="flex min-h-screen flex-col">
         <TopBar displayName={displayName} email={email} timezone={timezone} />
-        {/* Mobile nav: the same links, laid out horizontally and scrollable. */}
-        <div className="overflow-x-auto border-b border-border/60 px-3 py-2 lg:hidden">
+        {/* Mobile nav: the same links, laid out horizontally and scrollable.
+            The mask-image fades both edges as a constant "scroll me" hint —
+            same technique as MomentumCard's decorative glow, applied
+            horizontally instead of vertically; no scroll-position JS needed. */}
+        <div className="overflow-x-auto border-b border-border/60 px-3 py-2 lg:hidden [mask-image:linear-gradient(to_right,transparent,black_16px,black_calc(100%-16px),transparent)]">
           <NavSidebar className="flex-row gap-4 [&_p]:hidden [&_ul]:flex [&_ul]:gap-1 [&>div]:contents [&>div:last-child]:contents" />
         </div>
         <main className="flex-1">{children}</main>

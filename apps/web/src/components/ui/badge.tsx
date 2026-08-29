@@ -14,6 +14,7 @@ const badgeVariants = cva(
         achieved: "border-transparent bg-future/15 text-future",
         archived: "border-border bg-transparent text-muted-foreground",
         momentum: "border-transparent bg-momentum/15 text-momentum",
+        soon: "border-transparent bg-warn/15 text-warn",
       },
     },
     defaultVariants: { variant: "default" },

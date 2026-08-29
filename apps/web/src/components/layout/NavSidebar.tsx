@@ -13,27 +13,28 @@ import {
   Sparkles,
 } from "lucide-react";
 
+import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils/cn";
 
 const NAV_GROUPS = [
   {
     heading: "Today",
     items: [
-      { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
-      { href: "/check-in", label: "Daily check-in", icon: CheckCircle2 },
-      { href: "/reflection", label: "Reflection", icon: NotebookPen },
+      { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard, soon: false },
+      { href: "/check-in", label: "Daily check-in", icon: CheckCircle2, soon: false },
+      { href: "/reflection", label: "Reflection", icon: NotebookPen, soon: true },
     ],
   },
   {
     heading: "Direction",
-    items: [{ href: "/goals", label: "Goals", icon: Compass }],
+    items: [{ href: "/goals", label: "Goals", icon: Compass, soon: false }],
   },
   {
     heading: "Understanding",
     items: [
-      { href: "/insights", label: "Insights", icon: Lightbulb },
-      { href: "/analytics", label: "Analytics", icon: BarChart3 },
-      { href: "/assistant", label: "Assistant", icon: Sparkles },
+      { href: "/insights", label: "Insights", icon: Lightbulb, soon: true },
+      { href: "/analytics", label: "Analytics", icon: BarChart3, soon: true },
+      { href: "/assistant", label: "Assistant", icon: Sparkles, soon: true },
     ],
   },
 ] as const;
@@ -73,6 +74,11 @@ export function NavSidebar({ className }: { className?: string }) {
                       )}
                     />
                     {item.label}
+                    {item.soon && (
+                      <Badge variant="soon" className="ml-1.5 shrink-0">
+                        Soon
+                      </Badge>
+                    )}
                   </Link>
                 </li>
               );
