@@ -20,7 +20,7 @@ export function GoalCard({ goal }: { goal: GoalWithStats }) {
     <Card className="group relative transition-shadow hover:shadow-md">
       <Link
         href={`/goals/${goal.id}`}
-        className="flex items-start gap-4 p-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="flex items-start gap-4 p-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
       >
         <GoalProgressRing
           score={goal.latest_daily_score}

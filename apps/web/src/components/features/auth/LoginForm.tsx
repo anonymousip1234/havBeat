@@ -2,7 +2,7 @@
 
 import { useActionState } from "react";
 
-import { Alert } from "@/components/ui/alert";
+import { FormErrorBanner } from "@/components/ui/form-error-banner";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { idleFormState, type FormState } from "@/lib/actions/types";
@@ -30,12 +30,7 @@ export function LoginForm({
       {redirectTo ? <input type="hidden" name="redirect" value={redirectTo} /> : null}
 
       {state.status === "error" && state.message ? (
-        <Alert variant="destructive">
-          {state.message}
-          {state.correlationId ? (
-            <span className="mt-1 block text-xs opacity-70">Reference {state.correlationId}</span>
-          ) : null}
-        </Alert>
+        <FormErrorBanner message={state.message} correlationId={state.correlationId} />
       ) : null}
 
       <div className="space-y-2">

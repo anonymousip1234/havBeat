@@ -108,7 +108,7 @@ export function CheckInView() {
       {groups.map((group) => (
         <Card key={group.goalId}>
           <CardHeader className="flex-row items-baseline justify-between space-y-0">
-            <CardTitle>{group.goalTitle}</CardTitle>
+            <CardTitle as="h2">{group.goalTitle}</CardTitle>
             <span className="text-xs text-muted-foreground">{formatLongDate(payload.local_date)}</span>
           </CardHeader>
           <CardContent className="space-y-3">

@@ -2,18 +2,11 @@
 
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { SelectableCard } from "@/components/ui/selectable-card";
 import type { MotivationStyle, ReflectionTimePreference } from "@/lib/api/types";
 import { cn } from "@/lib/utils/cn";
 
 import { MOTIVATION_STYLE_OPTIONS, REFLECTION_TIME_OPTIONS } from "./options";
-
-const optionCardClass = (active: boolean) =>
-  cn(
-    "flex cursor-pointer flex-col gap-0.5 rounded-lg border px-4 py-3 text-left text-sm transition-colors focus-within:ring-2 focus-within:ring-ring focus-within:ring-offset-2 focus-within:ring-offset-background",
-    active
-      ? "border-transparent bg-gradient-future text-white shadow-sm"
-      : "border-input bg-background hover:bg-muted",
-  );
 
 /**
  * The two onboarding preference questions — reflection time and motivation style — as
@@ -53,15 +46,14 @@ export function PreferencesFields({
         </legend>
         <div className="grid gap-2.5 sm:grid-cols-3">
           {REFLECTION_TIME_OPTIONS.map((option) => (
-            <label key={option.value} className={optionCardClass(reflectionTime === option.value)}>
-              <input
-                type="radio"
-                name="reflection_time"
-                value={option.value}
-                checked={reflectionTime === option.value}
-                onChange={() => onReflectionTimeChange(option.value)}
-                className="sr-only"
-              />
+            <SelectableCard
+              key={option.value}
+              name="reflection_time"
+              value={option.value}
+              checked={reflectionTime === option.value}
+              onChange={onReflectionTimeChange}
+              className="flex-col gap-0.5 text-left"
+            >
               <span className="font-medium">{option.label}</span>
               <span
                 className={cn(
@@ -71,7 +63,7 @@ export function PreferencesFields({
               >
                 {option.hint}
               </span>
-            </label>
+            </SelectableCard>
           ))}
         </div>
 
@@ -104,15 +96,14 @@ export function PreferencesFields({
         </legend>
         <div className="grid gap-2.5 sm:grid-cols-2">
           {MOTIVATION_STYLE_OPTIONS.map((option) => (
-            <label key={option.value} className={optionCardClass(motivationStyle === option.value)}>
-              <input
-                type="radio"
-                name="motivation_style"
-                value={option.value}
-                checked={motivationStyle === option.value}
-                onChange={() => onMotivationStyleChange(option.value)}
-                className="sr-only"
-              />
+            <SelectableCard
+              key={option.value}
+              name="motivation_style"
+              value={option.value}
+              checked={motivationStyle === option.value}
+              onChange={onMotivationStyleChange}
+              className="flex-col gap-0.5 text-left"
+            >
               <span className="font-medium">{option.label}</span>
               <span
                 className={cn(
@@ -122,7 +113,7 @@ export function PreferencesFields({
               >
                 {option.hint}
               </span>
-            </label>
+            </SelectableCard>
           ))}
         </div>
       </fieldset>

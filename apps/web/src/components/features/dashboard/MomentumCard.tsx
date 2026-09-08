@@ -34,7 +34,7 @@ export function MomentumCard({
           anything, ring or otherwise. */}
       <div className="pointer-events-none absolute inset-x-0 -top-24 h-28 bg-gradient-future opacity-[0.09] [mask-image:linear-gradient(to_bottom,black,transparent)]" />
       <CardHeader className="relative">
-        <CardTitle>Momentum</CardTitle>
+        <CardTitle as="h2">Momentum</CardTitle>
       </CardHeader>
       <CardContent className="relative">
         {isLoading ? (

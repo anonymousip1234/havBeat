@@ -2,7 +2,7 @@
 
 import { useActionState, useEffect, useState } from "react";
 
-import { Alert } from "@/components/ui/alert";
+import { FormErrorBanner } from "@/components/ui/form-error-banner";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { idleFormState } from "@/lib/actions/types";
@@ -34,12 +34,7 @@ export function RegisterForm({ action }: { action: AuthFormAction }) {
   return (
     <form action={formAction} className="space-y-5" noValidate>
       {state.status === "error" && state.message ? (
-        <Alert variant="destructive">
-          {state.message}
-          {state.correlationId ? (
-            <span className="mt-1 block text-xs opacity-70">Reference {state.correlationId}</span>
-          ) : null}
-        </Alert>
+        <FormErrorBanner message={state.message} correlationId={state.correlationId} />
       ) : null}
 
       <div className="space-y-2">
@@ -68,7 +63,9 @@ export function RegisterForm({ action }: { action: AuthFormAction }) {
           autoComplete="new-password"
           required
           minLength={8}
-          aria-describedby="password-hint"
+          aria-describedby={
+            state.fieldErrors?.password ? "password-hint password-error" : "password-hint"
+          }
         />
         <p id="password-hint" className="text-xs text-muted-foreground">
           At least 8 characters, with either mixed case or a digit.

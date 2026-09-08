@@ -1,9 +1,15 @@
+"use client";
+
+import { useEffect, useState } from "react";
 import { CloudOff, RefreshCw, Sparkles } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { AssistantBriefing } from "@/lib/api/types";
+
+/** How long a turn stays silently loading before the long-wait message appears. */
+const LONG_WAIT_MS = 5_000;
 
 /**
  * The assistant's read of your data.
@@ -17,6 +23,13 @@ import type { AssistantBriefing } from "@/lib/api/types";
  * Facts and interpretations are shown separately because the backend separates them: every
  * interpretation cites at least one retrieved fact, and flattening them into one paragraph
  * would throw that distinction away.
+ *
+ * A real turn commonly takes 15–25s (no backend change in this phase — see
+ * docs/infrastructure/terraform.md's AI_REQUEST_TIMEOUT_SECONDS). A silent skeleton for that
+ * whole span reads as broken, so a one-shot `setTimeout` — not an interval, no polling, no
+ * fabricated progress — reveals a small "still working" line alongside the skeleton once
+ * `LONG_WAIT_MS` has passed. It never fires if the turn finishes first, and disappears the
+ * instant loading ends either way, success or failure.
  */
 export function AiInsightPanel({
   briefing,
@@ -33,6 +46,16 @@ export function AiInsightPanel({
   onRetry?: () => void;
 }) {
   const failed = isUnavailable || Boolean(errorMessage);
+  const [showLongWait, setShowLongWait] = useState(false);
+
+  useEffect(() => {
+    if (!isLoading) {
+      setShowLongWait(false);
+      return;
+    }
+    const timer = setTimeout(() => setShowLongWait(true), LONG_WAIT_MS);
+    return () => clearTimeout(timer);
+  }, [isLoading]);
 
   return (
     <Card
@@ -40,7 +63,7 @@ export function AiInsightPanel({
       className="relative overflow-hidden border-future/25 bg-future/[0.03]"
     >
       <CardHeader className="flex-row items-center justify-between space-y-0">
-        <CardTitle className="flex items-center gap-2 text-future">
+        <CardTitle as="h2" className="flex items-center gap-2 text-future">
           <Sparkles className="h-3.5 w-3.5" /> Assistant
         </CardTitle>
         {briefing && !failed ? (
@@ -56,6 +79,11 @@ export function AiInsightPanel({
             <Skeleton className="h-4 w-full" />
             <Skeleton className="h-4 w-11/12" />
             <Skeleton className="h-4 w-3/5" />
+            {showLongWait ? (
+              <p role="status" className="pt-1 text-xs text-muted-foreground">
+                Still working — this can take a little while.
+              </p>
+            ) : null}
           </div>
         ) : failed ? (
           <div className="space-y-3">

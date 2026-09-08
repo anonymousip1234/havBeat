@@ -29,7 +29,7 @@ export function TodaysActionsList({
   return (
     <Card>
       <CardHeader className="flex-row items-baseline justify-between space-y-0">
-        <CardTitle>Today</CardTitle>
+        <CardTitle as="h2">Today</CardTitle>
         {today ? (
           <span className="text-xs text-muted-foreground">{formatLongDate(today.local_date)}</span>
         ) : null}

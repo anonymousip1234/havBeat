@@ -23,18 +23,25 @@ const CardHeader = React.forwardRef<HTMLDivElement, React.HTMLAttributes<HTMLDiv
 );
 CardHeader.displayName = "CardHeader";
 
-const CardTitle = React.forwardRef<HTMLHeadingElement, React.HTMLAttributes<HTMLHeadingElement>>(
-  ({ className, ...props }, ref) => (
-    <h3
-      ref={ref}
-      className={cn(
-        "text-xs font-semibold uppercase tracking-[0.14em] text-muted-foreground",
-        className,
-      )}
-      {...props}
-    />
-  ),
-);
+/**
+ * Defaults to `<h3>`, matching every existing caller's expectation — pass `as="h2"` only
+ * where this title is genuinely the page's top-level section heading (i.e. sits directly
+ * under the page `<h1>` with no other heading between them). Visual styling never changes
+ * with the level; only the semantic element does.
+ */
+const CardTitle = React.forwardRef<
+  HTMLHeadingElement,
+  React.HTMLAttributes<HTMLHeadingElement> & { as?: "h1" | "h2" | "h3" | "h4" | "h5" | "h6" }
+>(({ className, as: Comp = "h3", ...props }, ref) => (
+  <Comp
+    ref={ref}
+    className={cn(
+      "text-xs font-semibold uppercase tracking-[0.14em] text-muted-foreground",
+      className,
+    )}
+    {...props}
+  />
+));
 CardTitle.displayName = "CardTitle";
 
 const CardDescription = React.forwardRef<

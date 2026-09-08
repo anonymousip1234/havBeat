@@ -5,8 +5,8 @@ import { CheckCircle2 } from "lucide-react";
 
 import { SubmitButton } from "@/components/features/auth/SubmitButton";
 import { PreferencesFields } from "@/components/features/onboarding/PreferencesFields";
-import { Alert } from "@/components/ui/alert";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { FormErrorBanner } from "@/components/ui/form-error-banner";
 import { savePreferencesAction, type OnboardingStepState } from "@/lib/actions/onboarding";
 import type { MotivationStyle, OnboardingState, ReflectionTimePreference } from "@/lib/api/types";
 
@@ -46,7 +46,7 @@ export function PreferencesEditor({
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Personalization</CardTitle>
+        <CardTitle as="h2">Personalization</CardTitle>
         <CardDescription>
           Optional, and reused from onboarding — the same two questions, editable anytime. Nothing
           here is ever required to keep using havBeat.
@@ -70,12 +70,7 @@ export function PreferencesEditor({
           />
 
           {state.status === "error" ? (
-            <Alert variant="destructive">
-              {state.message}
-              {state.correlationId ? (
-                <span className="mt-1 block text-xs opacity-70">Reference {state.correlationId}</span>
-              ) : null}
-            </Alert>
+            <FormErrorBanner message={state.message} correlationId={state.correlationId} />
           ) : null}
 
           <div className="flex items-center gap-3">

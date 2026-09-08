@@ -3,9 +3,9 @@
 import { useActionState, useEffect } from "react";
 
 import { SubmitButton } from "@/components/features/auth/SubmitButton";
+import { SelectableCard } from "@/components/ui/selectable-card";
 import type { LifeStage, OnboardingState } from "@/lib/api/types";
 import type { OnboardingStepState } from "@/lib/actions/onboarding";
-import { cn } from "@/lib/utils/cn";
 
 import { LIFE_STAGE_OPTIONS } from "./options";
 import { StepShell } from "./StepShell";
@@ -40,26 +40,17 @@ export function AboutYouStep({
         <fieldset className="grid gap-3 sm:grid-cols-2">
           <legend className="sr-only">What best describes you?</legend>
           {LIFE_STAGE_OPTIONS.map((option) => (
-            <label
+            <SelectableCard
               key={option.value}
-              className={cn(
-                "flex min-h-[3.25rem] cursor-pointer items-center gap-3 rounded-lg border px-4 py-3 text-sm font-medium transition-colors focus-within:ring-2 focus-within:ring-ring focus-within:ring-offset-2 focus-within:ring-offset-background",
-                value === option.value
-                  ? "border-transparent bg-gradient-future text-white shadow-sm"
-                  : "border-input bg-background hover:bg-muted",
-              )}
+              name="life_stage"
+              value={option.value}
+              checked={value === option.value}
+              onChange={onChange}
+              required
+              className="min-h-[3.25rem] items-center gap-3 font-medium"
             >
-              <input
-                type="radio"
-                name="life_stage"
-                value={option.value}
-                checked={value === option.value}
-                onChange={() => onChange(option.value)}
-                required
-                className="sr-only"
-              />
               {option.label}
-            </label>
+            </SelectableCard>
           ))}
         </fieldset>
 

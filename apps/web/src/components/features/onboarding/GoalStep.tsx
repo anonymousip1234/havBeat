@@ -6,6 +6,7 @@ import { FieldError } from "@/components/features/auth/FieldError";
 import { SubmitButton } from "@/components/features/auth/SubmitButton";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { SelectableCard } from "@/components/ui/selectable-card";
 import { Textarea } from "@/components/ui/textarea";
 import type { GoalDurationBand, OnboardingGoalResult } from "@/lib/api/types";
 import type { OnboardingGoalStepState } from "@/lib/actions/onboarding";
@@ -89,24 +90,15 @@ export function GoalStep({
           </legend>
           <div className="grid gap-3 sm:grid-cols-3">
             {GOAL_DURATION_OPTIONS.map((option) => (
-              <label
+              <SelectableCard
                 key={option.value}
-                className={cn(
-                  "flex cursor-pointer flex-col gap-0.5 rounded-lg border px-4 py-3 text-sm font-medium transition-colors focus-within:ring-2 focus-within:ring-ring focus-within:ring-offset-2 focus-within:ring-offset-background",
-                  durationBand === option.value
-                    ? "border-transparent bg-gradient-future text-white shadow-sm"
-                    : "border-input bg-background hover:bg-muted",
-                )}
+                name="duration_band"
+                value={option.value}
+                checked={durationBand === option.value}
+                onChange={onDurationBandChange}
+                required
+                className="flex-col gap-0.5 font-medium"
               >
-                <input
-                  type="radio"
-                  name="duration_band"
-                  value={option.value}
-                  checked={durationBand === option.value}
-                  onChange={() => onDurationBandChange(option.value)}
-                  required
-                  className="sr-only"
-                />
                 {option.label}
                 <span
                   className={cn(
@@ -116,7 +108,7 @@ export function GoalStep({
                 >
                   {option.hint}
                 </span>
-              </label>
+              </SelectableCard>
             ))}
           </div>
         </fieldset>

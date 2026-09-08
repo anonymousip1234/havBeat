@@ -34,6 +34,13 @@ export default async function OnboardingPage() {
 
   return (
     <div className="relative mx-auto flex min-h-screen w-full max-w-xl flex-col justify-center px-5 py-16">
+      {/* The wizard has no separate "page" per step — one route, one document — so this is
+          the one page-level heading, present once regardless of which step is active. It
+          names what the flow is for (onboarding/profile setup) without duplicating any
+          specific step's own <h2> title (see StepShell). Visually hidden: the brand mark +
+          wordmark directly below already communicates the page to sighted users, and an
+          additional visible heading here would duplicate that without adding anything. */}
+      <h1 className="sr-only">Set up your Future You</h1>
       <div className="aurora opacity-60" aria-hidden />
       <div className="relative">
         <div className="mb-10 flex items-center justify-center gap-2">

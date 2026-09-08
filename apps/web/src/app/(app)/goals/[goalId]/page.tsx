@@ -69,7 +69,7 @@ export default async function GoalDetailPage({
         <div className="grid gap-5 md:grid-cols-3">
           <Card className="md:col-span-1">
             <CardHeader>
-              <CardTitle>Facts</CardTitle>
+              <CardTitle as="h2">Facts</CardTitle>
             </CardHeader>
             <CardContent className="space-y-3 text-sm">
               <div className="flex items-center justify-between gap-3">
@@ -93,7 +93,7 @@ export default async function GoalDetailPage({
 
           <Card className="md:col-span-2">
             <CardHeader>
-              <CardTitle>Actions under this goal</CardTitle>
+              <CardTitle as="h2">Actions under this goal</CardTitle>
             </CardHeader>
             <CardContent>
               {actions.items.length === 0 ? (

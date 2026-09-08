@@ -30,7 +30,7 @@ export const ToggleChip = React.forwardRef<
     disabled={disabled}
     onClick={() => onPressedChange(!pressed)}
     className={cn(
-      "rounded-full border px-4 py-2 text-left text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:cursor-not-allowed disabled:opacity-40",
+      "rounded-full border px-4 py-2 text-left text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:cursor-not-allowed disabled:opacity-50",
       pressed
         ? "border-transparent bg-gradient-future text-white shadow-sm"
         : "border-input bg-background text-foreground hover:bg-muted",

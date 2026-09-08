@@ -52,8 +52,8 @@ export function GoalsView() {
               aria-pressed={active}
               className={
                 active
-                  ? "rounded-full bg-momentum/15 px-3 py-1.5 text-xs font-medium text-momentum"
-                  : "rounded-full px-3 py-1.5 text-xs text-muted-foreground hover:bg-muted"
+                  ? "rounded-full bg-momentum/15 px-3 py-1.5 text-xs font-medium text-momentum focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+                  : "rounded-full px-3 py-1.5 text-xs text-muted-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
               }
             >
               {filter.label}

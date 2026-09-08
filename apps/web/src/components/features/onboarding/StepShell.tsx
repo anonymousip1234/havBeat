@@ -3,8 +3,8 @@
 import * as React from "react";
 import { ArrowLeft } from "lucide-react";
 
-import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { FormErrorBanner } from "@/components/ui/form-error-banner";
 
 /**
  * Shared chrome for one onboarding step: heading, optional description, an error slot,
@@ -63,12 +63,7 @@ export function StepShell({
       ) : null}
 
       {error ? (
-        <Alert variant="destructive" className="mt-5">
-          {error}
-          {correlationId ? (
-            <span className="mt-1 block text-xs opacity-70">Reference {correlationId}</span>
-          ) : null}
-        </Alert>
+        <FormErrorBanner message={error} correlationId={correlationId} className="mt-5" />
       ) : null}
 
       <div className="mt-7">{children}</div>
