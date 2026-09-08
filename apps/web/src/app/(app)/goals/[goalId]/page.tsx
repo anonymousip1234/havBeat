@@ -9,6 +9,7 @@ import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { EmptyState } from "@/components/ui/empty-state";
 import { getGoal, listActions } from "@/lib/api/goals";
 import { isApiError } from "@/lib/api/errors";
 import { formatShortDate } from "@/lib/utils/dates";
@@ -97,10 +98,10 @@ export default async function GoalDetailPage({
             </CardHeader>
             <CardContent>
               {actions.items.length === 0 ? (
-                <p className="text-sm text-muted-foreground">
-                  No actions yet. Until this goal has at least one daily action, it has nothing to
-                  score — which is why it shows no percentage rather than 0%.
-                </p>
+                <EmptyState
+                  title="No actions yet"
+                  description="Until this goal has at least one daily action, it has nothing to score — which is why it shows no percentage rather than 0%."
+                />
               ) : (
                 <ul className="space-y-2">
                   {actions.items.map((action) => (

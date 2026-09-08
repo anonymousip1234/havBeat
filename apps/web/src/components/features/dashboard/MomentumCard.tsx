@@ -4,6 +4,7 @@ import { Flame, RefreshCw } from "lucide-react";
 import { GoalProgressRing } from "@/components/features/goals/GoalProgressRing";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { EmptyState } from "@/components/ui/empty-state";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { MetricsSummary } from "@/lib/api/types";
 import { formatPercent, momentumBand, momentumLabel } from "@/lib/utils/score";
@@ -57,14 +58,15 @@ export function MomentumCard({
             ) : null}
           </div>
         ) : !summary || summary.goals.length === 0 ? (
-          <div className="space-y-3">
-            <p className="text-sm text-muted-foreground">
-              No momentum to show yet — momentum is computed from days you have logged.
-            </p>
-            <Button size="sm" variant="momentum" asChild>
-              <Link href="/goals/new">Create your first goal</Link>
-            </Button>
-          </div>
+          <EmptyState
+            title="No momentum to show yet"
+            description="Momentum is computed from days you have logged."
+            action={
+              <Button size="sm" variant="momentum" asChild>
+                <Link href="/goals/new">Create your first goal</Link>
+              </Button>
+            }
+          />
         ) : (
           <div className="space-y-5">
             <div className="flex items-center gap-5">

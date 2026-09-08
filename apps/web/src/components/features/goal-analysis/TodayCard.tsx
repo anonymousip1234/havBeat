@@ -1,4 +1,5 @@
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { EmptyState } from "@/components/ui/empty-state";
 import type { TodaySnapshot } from "@/lib/api/types";
 import { formatMomentum, formatPercent } from "@/lib/utils/score";
 
@@ -14,10 +15,10 @@ export function TodayCard({ today }: { today: TodaySnapshot }) {
       </CardHeader>
       <CardContent>
         {!today.has_data ? (
-          <p className="text-sm text-muted-foreground">
-            No actions were eligible today yet — momentum and achievement appear once this
-            goal has at least one scheduled action.
-          </p>
+          <EmptyState
+            title="No actions were eligible today yet"
+            description="Momentum and achievement appear once this goal has at least one scheduled action."
+          />
         ) : (
           <div className="grid grid-cols-2 gap-4">
             <div>
