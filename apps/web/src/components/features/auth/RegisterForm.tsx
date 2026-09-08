@@ -44,13 +44,21 @@ export function RegisterForm({ action }: { action: AuthFormAction }) {
           name="display_name"
           autoComplete="name"
           placeholder="What should we call you?"
+          aria-describedby={state.fieldErrors?.display_name ? "display_name-error" : undefined}
         />
         <FieldError id="display_name-error" message={state.fieldErrors?.display_name} />
       </div>
 
       <div className="space-y-2">
         <Label htmlFor="email">Email</Label>
-        <Input id="email" name="email" type="email" autoComplete="email" required />
+        <Input
+          id="email"
+          name="email"
+          type="email"
+          autoComplete="email"
+          required
+          aria-describedby={state.fieldErrors?.email ? "email-error" : undefined}
+        />
         <FieldError id="email-error" message={state.fieldErrors?.email} />
       </div>
 

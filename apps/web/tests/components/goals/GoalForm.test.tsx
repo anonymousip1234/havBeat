@@ -117,3 +117,47 @@ describe("GoalForm — status confirmation", () => {
     expect(action).toHaveBeenCalledOnce();
   });
 });
+
+describe("GoalForm — field error accessibility", () => {
+  it("associates each field with its error via aria-describedby once the action reports one", async () => {
+    const action = vi.fn(
+      async (): Promise<FormState> => ({
+        status: "error",
+        fieldErrors: {
+          title: "Title is required.",
+          description: "Description is too long.",
+          target_date: "Target date must be after the start date.",
+          status: "Not a valid status.",
+        },
+      }),
+    );
+    render(<GoalForm action={action} goal={baseGoal} />);
+
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+
+    expect(await screen.findByText("Title is required.")).toBeInTheDocument();
+    expect(screen.getByLabelText("Title")).toHaveAttribute("aria-describedby", "title-error");
+    expect(screen.getByLabelText("Why it matters (optional)")).toHaveAttribute(
+      "aria-describedby",
+      "description-error",
+    );
+    expect(screen.getByLabelText("Target date (optional)")).toHaveAttribute(
+      "aria-describedby",
+      "target_date-error",
+    );
+    expect(screen.getByLabelText("Status")).toHaveAttribute("aria-describedby", "status-error");
+  });
+
+  it("leaves aria-describedby unset on fields with no error", () => {
+    render(<GoalForm action={noopAction} goal={baseGoal} />);
+
+    expect(screen.getByLabelText("Title")).not.toHaveAttribute("aria-describedby");
+    expect(screen.getByLabelText("Why it matters (optional)")).not.toHaveAttribute(
+      "aria-describedby",
+    );
+    expect(screen.getByLabelText("Target date (optional)")).not.toHaveAttribute(
+      "aria-describedby",
+    );
+    expect(screen.getByLabelText("Status")).not.toHaveAttribute("aria-describedby");
+  });
+});

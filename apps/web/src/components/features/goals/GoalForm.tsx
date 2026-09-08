@@ -116,6 +116,7 @@ export function GoalForm({
           placeholder="Read every day"
           required
           maxLength={200}
+          aria-describedby={state.fieldErrors?.title ? "title-error" : undefined}
         />
         <FieldError id="title-error" message={state.fieldErrors?.title} />
       </div>
@@ -128,6 +129,7 @@ export function GoalForm({
           defaultValue={goal?.description ?? ""}
           maxLength={4000}
           placeholder="What changes about you if this becomes normal?"
+          aria-describedby={state.fieldErrors?.description ? "description-error" : undefined}
         />
         <FieldError id="description-error" message={state.fieldErrors?.description} />
       </div>
@@ -160,6 +162,7 @@ export function GoalForm({
             name="target_date"
             type="date"
             defaultValue={goal?.target_date ?? ""}
+            aria-describedby={state.fieldErrors?.target_date ? "target_date-error" : undefined}
           />
           <FieldError id="target_date-error" message={state.fieldErrors?.target_date} />
         </div>
@@ -172,6 +175,7 @@ export function GoalForm({
           name="status"
           value={status}
           onChange={(event) => handleStatusChange(event.target.value as GoalStatus)}
+          aria-describedby={state.fieldErrors?.status ? "status-error" : undefined}
         >
           <option value="active">Active — counting from its start date</option>
           <option value="paused">Paused — keep the history, stop expecting days</option>
