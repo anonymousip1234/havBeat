@@ -5,9 +5,28 @@ from typing import Annotated
 from fastapi import APIRouter, Header, Request, status
 
 from app.api.deps import AuthProviderDep, CurrentUser
-from app.schemas.auth import AuthResponse, LoginRequest, LogoutRequest, RefreshRequest
+from app.schemas.auth import (
+    AuthResponse,
+    ForgotPasswordRequest,
+    LoginRequest,
+    LogoutRequest,
+    RefreshRequest,
+    ResendVerificationRequest,
+    ResetPasswordRequest,
+    VerifyEmailRequest,
+)
 from app.schemas.common import ErrorResponse, Message
 from app.schemas.user import UserCreate, UserRead
+
+#: Identical outward wording regardless of what actually happened server-side — see
+#: `LocalJWTAuthProvider.request_password_reset`/`resend_verification` docstrings for why
+#: this exact string is returned for both a real and a nonexistent/ineligible account.
+_PASSWORD_RESET_REQUESTED_MESSAGE = (
+    "If an account exists for that email, you'll receive a password reset link shortly."
+)
+_VERIFICATION_RESENT_MESSAGE = (
+    "If an account exists for that email and needs verifying, you'll receive a link shortly."
+)
 
 router = APIRouter(
     prefix="/auth",
@@ -89,3 +108,82 @@ async def logout(
 @router.get("/me", response_model=UserRead, summary="The authenticated user")
 async def me(user: CurrentUser, request: Request) -> UserRead:
     return UserRead.model_validate(user)
+
+
+# --------------------------------------------------------------------------- #
+# Password reset
+# --------------------------------------------------------------------------- #
+
+
+@router.post(
+    "/password-reset/request",
+    response_model=Message,
+    summary="Request a password reset email",
+)
+async def request_password_reset(
+    payload: ForgotPasswordRequest,
+    auth: AuthProviderDep,
+    user_agent: UserAgent = None,
+) -> Message:
+    """Always answers the same way, whether or not the address is registered.
+
+    This is deliberate: revealing which is true would let a caller enumerate accounts.
+    If the address exists and is active, an email is sent with a link that expires
+    shortly and can be used exactly once.
+    """
+    await auth.request_password_reset(payload.email, user_agent=user_agent)
+    return Message(message=_PASSWORD_RESET_REQUESTED_MESSAGE)
+
+
+@router.post(
+    "/password-reset/confirm",
+    response_model=Message,
+    summary="Set a new password using a reset token",
+    responses={422: {"model": ErrorResponse, "description": "Invalid, expired, or used token."}},
+)
+async def confirm_password_reset(payload: ResetPasswordRequest, auth: AuthProviderDep) -> Message:
+    """Consume a reset token and set a new password.
+
+    Every existing session is revoked, including the one that requested the reset (there
+    is no session yet at this point — this endpoint requires no authentication). Log in
+    again with the new password to get a fresh token pair.
+    """
+    await auth.reset_password(payload.token, payload.new_password)
+    return Message(message="Your password has been changed. Please sign in again.")
+
+
+# --------------------------------------------------------------------------- #
+# Email verification
+# --------------------------------------------------------------------------- #
+
+
+@router.post(
+    "/email-verification/verify",
+    response_model=Message,
+    summary="Verify an email address",
+    responses={422: {"model": ErrorResponse, "description": "Invalid or expired token."}},
+)
+async def verify_email(payload: VerifyEmailRequest, auth: AuthProviderDep) -> Message:
+    """Confirms the caller controls the mailbox on file for their account.
+
+    This does not gate login or any other feature — it is ownership confirmation only.
+    Clicking an already-used link for an already-verified account succeeds again rather
+    than erroring.
+    """
+    await auth.verify_email(payload.token)
+    return Message(message="Your email address has been verified.")
+
+
+@router.post(
+    "/email-verification/resend",
+    response_model=Message,
+    summary="Resend the verification email",
+)
+async def resend_verification(
+    payload: ResendVerificationRequest, auth: AuthProviderDep
+) -> Message:
+    """Always answers the same way, whether or not the address is registered or already
+    verified — the same enumeration-safety rule as the password-reset request endpoint.
+    """
+    await auth.resend_verification(payload.email)
+    return Message(message=_VERIFICATION_RESENT_MESSAGE)

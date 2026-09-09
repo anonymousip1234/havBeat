@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, EmailStr, Field, field_validator
 
 from app.schemas.common import Schema
-from app.schemas.user import UserRead
+from app.schemas.user import Password, UserRead, check_password_strength
 
 
 class LoginRequest(Schema):
@@ -37,3 +37,27 @@ class AuthResponse(BaseModel):
 
     user: UserRead
     tokens: TokenPair
+
+
+# --------------------------------------------------------------------------- #
+# Account lifecycle: password reset, email verification
+# --------------------------------------------------------------------------- #
+
+
+class ForgotPasswordRequest(Schema):
+    email: EmailStr = Field(max_length=320)
+
+
+class ResetPasswordRequest(Schema):
+    token: str = Field(min_length=1, max_length=256)
+    new_password: Password
+
+    _validate_password = field_validator("new_password")(check_password_strength)
+
+
+class ResendVerificationRequest(Schema):
+    email: EmailStr = Field(max_length=320)
+
+
+class VerifyEmailRequest(Schema):
+    token: str = Field(min_length=1, max_length=256)

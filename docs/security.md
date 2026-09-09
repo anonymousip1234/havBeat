@@ -117,6 +117,82 @@ The audit trail (`audit_logs`) records who did what to which entity, distinguish
 application logs. Its `context` column deliberately excludes passwords, tokens, and full
 free-text bodies.
 
+## Account lifecycle: password reset & email verification
+
+Both flows reuse the existing crypto construction, error envelope, and session model —
+neither introduces a second authentication mechanism.
+
+**Token construction.** A dedicated opaque token per flow (`generate_secure_token`/
+`hash_secure_token`, `app/core/security.py`): a high-entropy `secrets.token_urlsafe(32)`
+value, stored only as its HMAC-SHA256 digest (keyed with `JWT_SECRET`, same construction
+as refresh tokens). The raw value exists only in the email sent to the user and is never
+logged, never returned by any API response, and never appears in an error message.
+
+**Lifecycle, both token types:**
+
+- **Single use, enforced by a `consumed_at` column, not expiry alone.** Reaching the
+  success path sets `consumed_at`; a second attempt with the same token cannot pass the
+  "usable" lookup (`consumed_at IS NULL AND expires_at > now()`) regardless of whether
+  it's also still within its expiry window.
+- **At most one live token per user per flow.** Issuing a new one (a fresh
+  forgot-password request, a resend) consumes any earlier, still-unused token for that
+  user first — there is never more than one working link outstanding.
+- **Short-lived.** `PASSWORD_RESET_TOKEN_TTL_SECONDS` (default 30 minutes) and
+  `EMAIL_VERIFICATION_TOKEN_TTL_SECONDS` (default 24 hours) — see
+  docs/environment-variables.md. The reset window is intentionally much shorter: a reset
+  token is a bearer credential for account access, a verification token is not.
+- **Generic failure.** An invalid, expired, or already-consumed token all raise the same
+  `ValidationError` ("This ... link is invalid or has expired.") — a caller cannot tell
+  which of the three actually happened.
+
+**Password reset (`POST /auth/password-reset/request`, `POST /auth/password-reset/confirm`):**
+
+- The request endpoint answers identically — same status, same body — whether or not the
+  email belongs to a real, active account. `LocalJWTAuthProvider.request_password_reset`
+  does no observably different work for the two cases (no token is minted, no email
+  provider call is made, for an unknown address) beyond one audit-log write, which the
+  caller cannot see.
+- A successful reset **revokes every refresh token for that account** (the same
+  `revoke_all_for_user` used by "log out everywhere" and by a normal password change),
+  and consumes the token, atomically in the same request-scoped transaction as the
+  password change (`app/db/session.py`'s existing commit-on-success/rollback-on-exception
+  boundary — no second transaction mechanism). A stale access token still works until it
+  naturally expires (≤15 minutes) — the same trade-off `change_password` already makes.
+
+**Email verification (`POST /auth/email-verification/verify`, `.../resend`):**
+
+- **Does not gate login or any other feature.** `email_verified_at` is written and read
+  nowhere else in the codebase today; verification is ownership confirmation only. This
+  was a deliberate choice for this phase, not an oversight — nothing in the existing
+  design specified blocking unverified accounts, so none was invented.
+- Issued automatically at registration (best-effort: a failure to send does not fail
+  registration itself — `resend_verification` exists precisely so a lost first email is
+  recoverable).
+- **Idempotent re-verification.** Re-submitting the *same* token after it already
+  verified the account succeeds silently rather than erroring (e.g. a user who opens the
+  email link in two tabs). A token that never existed, or that belongs to a different,
+  not-yet-consumed-or-expired state, still gets the generic failure above.
+- `resend` has the same enumeration-safety shape as forgot-password: identical response
+  for an unknown email, an inactive account, and an already-verified account.
+
+**Rate limiting.** All four endpoints share the existing tight, in-process,
+`RATE_LIMIT_AUTH_REQUESTS`-sized bucket (`app/core/ratelimit.py`'s `AUTH_PATHS`) — no new
+limiter was introduced. The same "Known limitation" above applies identically: it is a
+speed bump, not a distributed-attacker defence.
+
+**Email delivery.** `app/services/email_service.py` defines a two-method
+`EmailProvider` protocol (`send_password_reset`, `send_email_verification`).
+`LocalJWTAuthProvider` depends on the protocol, never a concrete provider. Today the only
+implementation is `ConsoleEmailProvider`, which makes no network call — local development
+and every test run behave identically and never send real mail, by construction rather
+than by configuration. It logs only the recipient and which flow it was for; **the
+reset/verification link — and therefore the raw token it carries — is never logged, in
+full or in part**, by either provider method. `tests/unit/test_email_service.py` asserts
+this directly (feeding in a token that would be obviously visible in the log output if it
+ever leaked, and asserting it never does). No commercial provider has been selected for
+this project; wiring one is deployment-phase work behind the same `EMAIL_PROVIDER`
+setting, not part of this phase.
+
 ## AI-specific controls
 
 Covered in detail in [ai-architecture.md](ai-architecture.md). The security-relevant
@@ -239,7 +315,6 @@ internals.
 
 Deliberately out of scope for this build, listed so nobody assumes otherwise:
 
-- Email verification and password reset flows
 - Multi-factor authentication
 - Multi-tenancy or role-based access control (every resource is owned by exactly one user)
 - Distributed rate limiting

@@ -52,8 +52,19 @@ general_limiter = FixedWindowRateLimiter(
     window_seconds=settings.RATE_LIMIT_WINDOW_SECONDS,
 )
 
-#: Paths that get the stricter bucket.
-AUTH_PATHS: tuple[str, ...] = ("/auth/login", "/auth/register", "/auth/refresh")
+#: Paths that get the stricter bucket. Account-lifecycle endpoints that email a token
+#: (or would reveal account existence through response timing/volume if left unlimited)
+#: share this bucket rather than getting a limiter of their own — see docs/security.md's
+#: "Known limitation" note, which applies identically here.
+AUTH_PATHS: tuple[str, ...] = (
+    "/auth/login",
+    "/auth/register",
+    "/auth/refresh",
+    "/auth/password-reset/request",
+    "/auth/password-reset/confirm",
+    "/auth/email-verification/verify",
+    "/auth/email-verification/resend",
+)
 
 
 def limiter_for(path: str) -> FixedWindowRateLimiter:

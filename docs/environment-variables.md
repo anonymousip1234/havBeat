@@ -44,6 +44,19 @@ Generate a secret with:
 python -c "import secrets; print(secrets.token_urlsafe(64))"
 ```
 
+## Account lifecycle (password reset / email verification)
+
+| Variable | Type | Default | Notes |
+| --- | --- | --- | --- |
+| `PASSWORD_RESET_TOKEN_TTL_SECONDS` | int (s) | `1800` | 30 minutes. Deliberately short — a reset link is a bearer credential for account access until used or expired. |
+| `EMAIL_VERIFICATION_TOKEN_TTL_SECONDS` | int (s) | `86400` | 24 hours. Lower stakes than a reset link (proves mailbox ownership only), so a longer window is fine — matches the existing `AI_PROPOSAL_TTL_SECONDS` precedent. |
+| `FRONTEND_BASE_URL` | str | `http://localhost:3000` | Where the web app lives, for building the links these two flows email out (e.g. `{FRONTEND_BASE_URL}/reset-password?token=...`). Independent of, but should match, the web app's own `NEXT_PUBLIC_APP_URL`. |
+| `EMAIL_PROVIDER` | `console` | `console` | Only one provider exists today. `console` never makes a network call — it logs that an email would be sent, with the recipient and which flow it was for. The reset/verification **link — and the raw token it carries — is never logged**, in full or in part. No commercial provider (SendGrid/SES/Postmark/...) has been selected for this project; wiring one is later, deployment-phase work behind this same setting — see `app/services/email_service.py`. |
+
+Both token types share the crypto construction already used for refresh tokens
+(high-entropy opaque value, stored only as an HMAC-SHA256 digest keyed with `JWT_SECRET`)
+— see `docs/security.md`'s "Account lifecycle" section for the full lifecycle.
+
 ## CORS
 
 | Variable | Type | Default | Notes |
@@ -62,7 +75,7 @@ the effective limit multiplies by the number of replicas behind a load balancer.
 | `RATE_LIMIT_ENABLED` | bool | `true` | Set `false` in tests. |
 | `RATE_LIMIT_REQUESTS` | int | `100` | General bucket size. |
 | `RATE_LIMIT_WINDOW_SECONDS` | int | `60` | General window. |
-| `RATE_LIMIT_AUTH_REQUESTS` | int | `10` | Tighter bucket for `/auth/login`, `/auth/register`, `/auth/refresh`. |
+| `RATE_LIMIT_AUTH_REQUESTS` | int | `10` | Tighter bucket for `/auth/login`, `/auth/register`, `/auth/refresh`, and the four account-lifecycle endpoints (`/auth/password-reset/*`, `/auth/email-verification/*`). |
 | `RATE_LIMIT_AUTH_WINDOW_SECONDS` | int | `60` | Auth window. |
 
 `/health`, `/docs`, `/redoc`, and `/openapi.json` are exempt.

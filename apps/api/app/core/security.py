@@ -84,6 +84,30 @@ def hash_refresh_token(token: str) -> str:
 
 
 # --------------------------------------------------------------------------- #
+# Generic opaque tokens (password reset, email verification)
+# --------------------------------------------------------------------------- #
+#
+# Same construction as the refresh token above (high-entropy `secrets.token_urlsafe`,
+# stored only as an HMAC-SHA256 digest keyed with JWT_SECRET) generalised for any
+# single-purpose, single-use, short-lived bearer token this app needs to email out —
+# rather than adding a second crypto scheme per new lifecycle flow. Kept as separate
+# functions from `generate_refresh_token`/`hash_refresh_token` (not a shared alias) so
+# a future change to refresh-token construction cannot silently also change these.
+
+
+def generate_secure_token() -> str:
+    """A cryptographically random, high-entropy opaque token."""
+    return secrets.token_urlsafe(32)
+
+
+def hash_secure_token(token: str) -> str:
+    """Digest used for storage and lookup — the raw token itself is never persisted."""
+    return hmac.new(
+        settings.JWT_SECRET.encode("utf-8"), token.encode("utf-8"), hashlib.sha256
+    ).hexdigest()
+
+
+# --------------------------------------------------------------------------- #
 # JWTs
 # --------------------------------------------------------------------------- #
 

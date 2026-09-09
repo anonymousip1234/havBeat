@@ -68,6 +68,18 @@ class AIProvider(StrEnum):
     AZURE_OPENAI = "azure_openai"
 
 
+class EmailProvider(StrEnum):
+    """Mirrors AIProvider's mock-by-default posture: no test or dev run ever sends a
+    real email, and a real provider is opt-in, explicit configuration — never assumed.
+
+    Only ``console`` exists today. No commercial provider (SendGrid/SES/Postmark/...)
+    has been selected for this project, and none is invented here; wiring a real one is
+    later, deployment-phase work behind this same enum.
+    """
+
+    CONSOLE = "console"
+
+
 class LogFormat(StrEnum):
     JSON = "json"
     CONSOLE = "console"
@@ -106,6 +118,20 @@ class Settings(BaseSettings):
     JWT_ACCESS_TTL: int = 900  # 15 minutes
     JWT_REFRESH_TTL: int = 2_592_000  # 30 days
     BCRYPT_ROUNDS: int = 12
+
+    # --- Account lifecycle (password reset / email verification) ----------
+    # Short: a reset link is a standing bearer credential for "become this user" until
+    # used or expired, so its exposure window should be no longer than it takes a real
+    # user to receive and open the email.
+    PASSWORD_RESET_TOKEN_TTL_SECONDS: int = 1_800  # 30 minutes
+    # Longer than the reset window: verification only confirms mailbox ownership, not
+    # account access, so the lower stakes justify not forcing a same-session click.
+    # Matches this codebase's existing AI_PROPOSAL_TTL_SECONDS precedent (24h).
+    EMAIL_VERIFICATION_TOKEN_TTL_SECONDS: int = 86_400  # 24 hours
+    # Where the web app lives, for building the links these two flows email out. Mirrors
+    # apps/web's own NEXT_PUBLIC_APP_URL default — the two are independent settings (one
+    # per app, per CLAUDE.md's server/client boundary) but describe the same place.
+    FRONTEND_BASE_URL: str = "http://localhost:3000"
 
     # --- CORS -------------------------------------------------------------
     # NoDecode: pydantic-settings otherwise tries to JSON-decode any complex-typed
@@ -146,6 +172,9 @@ class Settings(BaseSettings):
     # development: DefaultAzureCredential falls through to the developer's own
     # `az login` session when no managed identity is present to select.
     AZURE_CLIENT_ID: str | None = None
+
+    # --- Email --------------------------------------------------------------
+    EMAIL_PROVIDER: EmailProvider = EmailProvider.CONSOLE
 
     # --- Logging ----------------------------------------------------------
     LOG_LEVEL: str = "INFO"

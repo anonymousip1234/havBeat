@@ -4,8 +4,10 @@ Base path: `/api/v1`. Interactive docs at `/docs` (Swagger) and `/redoc`.
 
 ## Conventions
 
-**Auth.** Every endpoint except `/health`, `/auth/register`, `/auth/login`, and
-`/auth/refresh` requires `Authorization: Bearer <access_token>`.
+**Auth.** Every endpoint except `/health`, `/auth/register`, `/auth/login`,
+`/auth/refresh`, `/auth/password-reset/request`, `/auth/password-reset/confirm`,
+`/auth/email-verification/verify`, and `/auth/email-verification/resend` requires
+`Authorization: Bearer <access_token>`.
 
 **Error envelope.** Every failure returns the same shape:
 
@@ -112,6 +114,44 @@ belonging to another user is ignored, not revoked.
 ### `GET /auth/me`
 
 The authenticated user.
+
+### `POST /auth/password-reset/request`
+
+`{ "email" }` → `{ "message": "If an account exists for that email, you'll receive a
+password reset link shortly." }`
+
+Always 200, with **identical wording whether or not the address is registered** — this
+is what prevents email enumeration via this endpoint. If the address exists and is
+active, a single-use link is emailed; it expires in 30 minutes by default
+(`PASSWORD_RESET_TOKEN_TTL_SECONDS`) and any earlier, still-unused reset link for that
+account stops working the moment a new one is issued.
+
+### `POST /auth/password-reset/confirm`
+
+`{ "token", "new_password" }` → `{ "message": "Your password has been changed. Please
+sign in again." }`
+
+Revokes **every** existing session (every refresh token) for the account — sign in again
+to get a fresh token pair. 422 for a token that never existed, has expired, or was
+already used; the three are deliberately indistinguishable in the response.
+
+### `POST /auth/email-verification/verify`
+
+`{ "token" }` → `{ "message": "Your email address has been verified." }`
+
+Confirms the caller controls the mailbox on file. **Does not gate login or any other
+feature** — this is ownership confirmation only. Re-submitting the same token after it
+already verified the account succeeds again rather than erroring. 422 for a token that
+never existed or has expired.
+
+### `POST /auth/email-verification/resend`
+
+`{ "email" }` → `{ "message": "If an account exists for that email and needs verifying,
+you'll receive a link shortly." }`
+
+Same enumeration-safety shape as the password-reset request: identical response for an
+unknown address, an inactive account, and an already-verified account. Issuing a new
+token invalidates any earlier, still-unused verification link.
 
 ---
 
@@ -401,5 +441,7 @@ Declines a pending proposal. Nothing is written.
 ## Rate limits
 
 In-process, per client IP. 100 requests/minute generally; 10/minute on `/auth/login`,
-`/auth/register`, and `/auth/refresh`. Responses carry `X-RateLimit-Limit` and
+`/auth/register`, `/auth/refresh`, `/auth/password-reset/request`,
+`/auth/password-reset/confirm`, `/auth/email-verification/verify`, and
+`/auth/email-verification/resend`. Responses carry `X-RateLimit-Limit` and
 `X-RateLimit-Remaining`; a 429 carries `Retry-After`.

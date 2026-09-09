@@ -20,8 +20,10 @@ from app.core.security import (
     create_refresh_jwt,
     decode_token,
     generate_refresh_token,
+    generate_secure_token,
     hash_password,
     hash_refresh_token,
+    hash_secure_token,
     subject_uuid,
     verify_password,
 )
@@ -99,6 +101,29 @@ def test_hash_refresh_token_is_deterministic_and_hides_the_value() -> None:
 
 def test_hash_refresh_token_differs_per_token() -> None:
     assert hash_refresh_token("a") != hash_refresh_token("b")
+
+
+# --------------------------------------------------------------------------- #
+# Generic secure tokens (password reset, email verification)
+# --------------------------------------------------------------------------- #
+
+
+def test_generate_secure_token_is_high_entropy_and_unique() -> None:
+    tokens = {generate_secure_token() for _ in range(50)}
+    assert len(tokens) == 50
+    assert all(len(token) >= 32 for token in tokens)
+
+
+def test_hash_secure_token_is_deterministic_and_hides_the_value() -> None:
+    token = generate_secure_token()
+    digest = hash_secure_token(token)
+    assert digest == hash_secure_token(token)
+    assert token not in digest
+    assert len(digest) == 64  # sha256 hex
+
+
+def test_hash_secure_token_differs_per_token() -> None:
+    assert hash_secure_token("a") != hash_secure_token("b")
 
 
 # --------------------------------------------------------------------------- #

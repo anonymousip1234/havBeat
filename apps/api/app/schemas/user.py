@@ -12,7 +12,7 @@ from app.schemas.common import ORMSchema, Schema, TimezoneName
 Password = Annotated[str, Field(min_length=MIN_PASSWORD_LENGTH, max_length=128)]
 
 
-def _check_password_strength(value: str) -> str:
+def check_password_strength(value: str) -> str:
     if len(value.encode("utf-8")) > MAX_PASSWORD_BYTES:
         raise ValueError(f"Password must not exceed {MAX_PASSWORD_BYTES} bytes when UTF-8 encoded.")
     if value.strip() != value:
@@ -32,7 +32,7 @@ class UserCreate(Schema):
     display_name: str | None = Field(default=None, max_length=120)
     timezone: TimezoneName = "UTC"
 
-    _validate_password = field_validator("password")(_check_password_strength)
+    _validate_password = field_validator("password")(check_password_strength)
 
 
 class UserUpdate(Schema):
@@ -50,7 +50,7 @@ class PasswordChange(Schema):
     current_password: str = Field(min_length=1, max_length=128)
     new_password: Password
 
-    _validate_password = field_validator("new_password")(_check_password_strength)
+    _validate_password = field_validator("new_password")(check_password_strength)
 
 
 class UserRead(ORMSchema):

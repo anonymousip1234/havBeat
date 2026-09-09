@@ -16,6 +16,7 @@ from app.models.ai_message import AIMessage
 from app.models.ai_mutation_proposal import AIMutationProposal
 from app.models.audit_log import AuditLog
 from app.models.daily_metric import DailyMetric
+from app.models.email_verification_token import EmailVerificationToken
 from app.models.enums import (
     ActionCadence,
     ActionLogStatus,
@@ -40,6 +41,7 @@ from app.models.goal import Goal
 from app.models.insight import Insight
 from app.models.metric_version import MetricVersion
 from app.models.onboarding_profile import OnboardingProfile
+from app.models.password_reset_token import PasswordResetToken
 from app.models.reflection import Reflection
 from app.models.refresh_token import RefreshToken
 from app.models.user import User
@@ -62,6 +64,7 @@ __all__ = [
     "Base",
     "Challenge",
     "DailyMetric",
+    "EmailVerificationToken",
     "FocusArea",
     "Goal",
     "GoalDurationBand",
@@ -76,6 +79,7 @@ __all__ = [
     "OnboardingProfile",
     "OnboardingStage",
     "OnboardingStatus",
+    "PasswordResetToken",
     "ProposalKind",
     "ProposalStatus",
     "Reflection",
